@@ -399,15 +399,17 @@ async function main() {
     await page.waitForSelector('.editor-form')
 
     const input = page.locator('.editor-form input[required]').first()
+    const deleteAgentButton = page.locator('.editor-form').getByRole('button', { name: 'Delete Agent', exact: true })
     const nameBeforeDelete = await input.inputValue()
     if (!nameBeforeDelete) throw new Error(`Agent editor did not open for ${projectName}`)
+    if (await deleteAgentButton.count() !== 1) throw new Error('Agent editor delete button was not uniquely identifiable')
 
     if (verifyCancel) {
       await input.click()
       await page.keyboard.type(' Draft')
     }
 
-    await page.getByRole('button', { name: 'Delete Agent', exact: true }).click()
+    await deleteAgentButton.click()
     const confirmation = page.locator('.delete-confirmation')
     await confirmation.waitFor({ state: 'visible' })
     if (javascriptDialogCount !== 0) throw new Error('A native JavaScript confirmation dialog opened during Agent deletion')
@@ -434,7 +436,7 @@ async function main() {
         ))
         if (await input.inputValue() !== draftName) throw new Error(`${method} cancellation lost the Agent draft`)
         await assertSingleModal()
-        await page.getByRole('button', { name: 'Delete Agent', exact: true }).click()
+        await deleteAgentButton.click()
         await confirmation.waitFor({ state: 'visible' })
         await assertSingleModal()
       }
@@ -471,7 +473,7 @@ async function main() {
   await deleteFirstAgent('Management')
   if (javascriptDialogCount !== 0) throw new Error(`Observed ${javascriptDialogCount} native JavaScript dialog(s)`)
 
-  await page.locator('.tree-label button[title="New project"]').click()
+  await page.getByRole('button', { name: 'New project in Workspace', exact: true }).click()
   await page.waitForSelector('.project-editor')
   await page.locator('.project-editor input[required]').fill('Temporary Project')
   await page.getByRole('button', { name: 'Save Project', exact: true }).click()
