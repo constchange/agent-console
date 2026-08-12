@@ -104,6 +104,19 @@ function exactWindowNamePattern(value: string): string {
   return `^${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`
 }
 
+function interactiveTerminalDevice(target: string): string | null {
+  const normalized = target.trim()
+  if (/^\/dev\/pts\/\d+$/.test(normalized)) return normalized
+  if (/^\/dev\/tty\d+$/.test(normalized)) return normalized
+  return null
+}
+
+function terminalDeviceFromPs(output: string): string | null {
+  const tty = output.trim()
+  if (/^pts\/\d+$/.test(tty) || /^tty\d+$/.test(tty)) return `/dev/${tty}`
+  return null
+}
+
 export function terminalWindowIdentity(agentId: string): string {
   const digest = createHash('sha256').update(agentId).digest('hex').slice(0, 16)
   return `[AC:${digest}]`
@@ -427,12 +440,26 @@ export class TerminalManager {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const windows = await this.listWmctrlWindows()
       if (!windows) return null
+
+      const knownId = this.windowIdByAgent.get(agent.id)
+      if (knownId) {
+        const known = windows.find((item) => item.id === knownId)
+        if (known) return known
+        this.windowIdByAgent.delete(agent.id)
+      }
+
       const exact = windows.find((item) => item.title === title)
       if (exact) {
         this.windowIdByAgent.set(agent.id, exact.id)
         return exact
       }
-      if (attempt + 1 < attempts) await this.dependencies.delay(45)
+      if (attempt + 1 < attempts) {
+        // Interactive TUIs are allowed to rewrite their window title at any
+        // moment. Re-apply the exact identity between observations so a fast
+        // Codex/Claude/Antigravity repaint cannot permanently win the race.
+        await this.applyTitleToExistingTerminal(agent, title)
+        await this.dependencies.delay(45)
+      }
     }
     return null
   }
@@ -441,8 +468,8 @@ export class TerminalManager {
     const knownId = this.windowIdByAgent.get(agent.id)
     if (knownId) {
       try {
-        const { stdout } = await this.dependencies.execFile('xdotool', ['getwindowname', knownId], { timeout: 1_000 })
-        if (stdout.trim() === title) return knownId
+        await this.dependencies.execFile('xdotool', ['getwindowname', knownId], { timeout: 1_000 })
+        return knownId
       } catch {
         this.windowIdByAgent.delete(agent.id)
       }
@@ -478,12 +505,41 @@ export class TerminalManager {
     return this.dependencies.processAlive(pid)
   }
 
+  private async findProcessTerminalDevice(pid: number): Promise<string | null> {
+    // stdin is the most reliable descriptor for interactive CLIs. In
+    // particular, Antigravity redirects stdout and stderr to its own log file
+    // while retaining the real GNOME Terminal PTY on stdin.
+    for (const descriptor of [0, 1, 2]) {
+      try {
+        const target = await this.dependencies.readlink(`/proc/${pid}/fd/${descriptor}`)
+        const terminal = interactiveTerminalDevice(target)
+        if (terminal) return terminal
+      } catch {
+        // Try the remaining descriptors before falling back to controlling TTY.
+      }
+    }
+
+    // A wrapper may redirect all three standard descriptors while still
+    // having a controlling terminal. `ps` exposes that kernel association
+    // without guessing from window titles or a shared terminal-server PID.
+    try {
+      const { stdout } = await this.dependencies.execFile(
+        'ps',
+        ['-o', 'tty=', '-p', String(pid)],
+        { timeout: 1_000, maxBuffer: 16_384 },
+      )
+      return terminalDeviceFromPs(stdout)
+    } catch {
+      return null
+    }
+  }
+
   private async applyTitleToExistingTerminal(agent: AgentConfig, title: string): Promise<void> {
     if (!agent.pid || !this.isProcessAlive(agent.pid)) return
     try {
-      const stdoutTarget = await this.dependencies.readlink(`/proc/${agent.pid}/fd/1`)
-      if (!stdoutTarget.startsWith('/dev/pts/')) return
-      await this.dependencies.writeFile(stdoutTarget, `\u001b]0;${safeTitle(title)}\u0007`)
+      const terminal = await this.findProcessTerminalDevice(agent.pid)
+      if (!terminal || !this.isProcessAlive(agent.pid)) return
+      await this.dependencies.writeFile(terminal, `\u001b]0;${safeTitle(title)}\u0007`)
     } catch {
       // Some processes do not own an interactive TTY. They remain manageable by PID.
     }

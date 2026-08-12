@@ -1,6 +1,6 @@
 # Agent Console
 
-Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心。它不把几十个终端塞进一个窗口，而是先回答 CEO 真正关心的问题：哪些 Project 正在运行、哪些 Agent 在思考、哪些在等人、哪里出错了，以及怎样单击回到准确的终端窗口。
+Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心，原生管理 Codex CLI、Claude Code CLI 与 Antigravity CLI。它不把几十个终端塞进一个窗口，而是先回答 CEO 真正关心的问题：哪些 Project 正在运行、哪些 Agent 在思考、哪些在等人、哪里出错了，以及怎样单击回到准确的终端窗口。
 
 ![Agent Console Project editor](docs/assets/project-edit-v031.png)
 
@@ -8,7 +8,7 @@ Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心。它不
 
 - 新增 **Local Console Core**：它以当前 Linux 用户身份在后台运行；关闭桌面窗口后，本机扫描和精简任务状态仍会继续。服务使用 `KillMode=process`，停止或重启 Core 时不会主动向 tmux Session 与 Agent 子进程发送终止信号。
 - Core 是 `mission-control-state.json` 的唯一写入者。桌面端通过带 SHA-256 revision 的本机协议提交修改，不会在 Core 暂时离线时偷偷退回第二套写盘逻辑。
-- 生产安装包中的 Core 使用 desktop/Gateway 两个当前用户私有的 Unix Socket；目录权限 `0700`、Socket 权限 `0600`，Core 本身不监听任何 TCP 端口。协议 v5 会校验客户端预期 channel，并用互斥白名单阻止桌面调用 `remote.*`、Gateway 调用 `config.*`，同时保证桌面与 Core 对三级项目树、Agent 备注/目标和 Codex 会话摘要使用同一数据结构。
+- 生产安装包中的 Core 使用 desktop/Gateway 两个当前用户私有的 Unix Socket；目录权限 `0700`、Socket 权限 `0600`，Core 本身不监听任何 TCP 端口。协议 v6 会校验客户端预期 channel，并用互斥白名单阻止桌面调用 `remote.*`、Gateway 调用 `config.*`，同时保证桌面与 Core 对三级项目树、Agent 备注/目标和 provider-neutral AI 会话摘要使用同一数据结构。
 - 首次升级会保留一份 `mission-control-state.pre-core-v0.4.json`，原有原子写入、最近有效备份和损坏文件保护继续生效。
 - 当前自动扫描写入本机 SQLite 任务账本时，只保存 Agent 名称、类型、状态和固定公开摘要，不写入终端输出、命令、工作路径、进程参数、tmux 名称或模型推理。
 - Settings 可直接查看 Core 连接、版本、协议和 Unix-only 本地模式声明；底部状态栏会显示连接、重连、离线或版本不匹配。正式安装包的 Core 零 TCP 监听与双 Socket 白名单由发布验收独立检查。
@@ -30,11 +30,12 @@ Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心。它不
 - 删除 Agent 或空 Project 时使用应用内二段式确认，不再调用会导致 Linux/Electron 焦点异常的系统确认框。
 - 配置保存严格排队并采用原子写入；主文件损坏时优先恢复最近一次有效备份，并保留损坏文件供排查。
 - 首页显示全部 Project 和 Agent，不默认显示终端。
-- Codex Agent 卡片采用固定尺寸，显示所属 Project 与名称、目标、编辑/删除、创建时间、运行文件夹、首条和最近用户命令各前 50 字、最近完成回复后 50 字、备注、当前状态与聚焦按钮；卡片网格随主面板宽度自动换列，标准宽度下每排四个。Agent 不再单独设置图标或颜色，标记色始终跟随所属 Project。
-- 每个 Agent 都可手动填写备注与目标。Codex 当前会话存在 `/goal` 时，卡片会读取真实会话目标并优先于手动目标显示；目标位于名称右侧并继承 Project 颜色。
-- Codex 当前状态读取该进程真实 session 中的 `task_started`、`task_complete` 与 `turn_aborted` 生命周期；等待模型或工具响应时即使进程瞬时 CPU 很低，也不会被误判为“空闲”。
-- 自动发现只列出尚未纳入管理的 Codex/AI CLI 进程，不再用普通终端、编辑器、后端服务或 Docker 进程淹没列表。
+- Codex、Claude Code 与 Antigravity CLI Agent 共用固定尺寸卡片，显示所属 Project 与名称、目标、编辑/删除、创建时间、运行文件夹、首条和最近用户命令各前 50 字、最近完成回复后 50 字、备注、当前状态与聚焦按钮；卡片网格随主面板宽度自动换列，标准宽度下每排四个。卡片标题和左侧目录树使用 provider Logo 区分来源：Codex 显示 OpenAI/ChatGPT 标识、Claude 显示 Anthropic/Claude 标识、Antigravity 显示 Google Gemini 标识；Agent 标记色仍跟随所属 Project。
+- 每个 Agent 都可手动填写备注与目标。Codex 当前会话存在 `/goal` 时，卡片会读取真实会话目标并优先于手动目标显示；Claude 与 Antigravity 没有兼容的实时 `/goal` 来源时使用手动目标。目标位于名称右侧并继承 Project 颜色。
+- 三类 AI CLI 的当前状态优先读取各自真实本机会话，而不是只看瞬时 CPU：Codex 使用 rollout 生命周期；Claude 使用 JSONL 消息的 turn 结束信号；Antigravity 使用当前 `agy` 的 presence lock、conversation transcript 与 `not_fully_idle` 状态。等待模型、工具或子进程时不会因为进程睡眠而直接误判为“空闲”。
+- 自动发现只列出尚未纳入管理且拥有交互 TTY 的 Codex（`codex`）、Claude Code（`claude`）与 Antigravity（`agy`）CLI 主进程，包括 tmux pane；普通终端、编辑器、后端服务、Docker、Antigravity 桌面渲染器和 language server 不会进入列表。
 - 发现界面会提取中英文特征关键词，可直接聚焦所选进程的准确窗口并在当前屏幕中央调整为宽、高各 3/5；也可多选后一次加入同一个 Project。
+- 会话摘要只在本机 Core 内存中生成：Claude 默认读取 `~/.claude/projects`（也支持进程自己的 `CLAUDE_CONFIG_DIR`），Antigravity 读取 `~/.gemini/antigravity-cli`。原始 transcript 不写入 Agent Console 配置，也不会进入手机端脱敏投影。
 - 单击左侧 Agent 名称会直接聚焦准确窗口，并在当前显示器中央调整为宽、高各占工作区 3/5；卡片底部的 **Focus** 保留普通聚焦行为。
 - 支持 GNOME Terminal、Kitty、Ghostty、Konsole、XFCE Terminal 和系统默认终端。
 - 使用 tmux 时，关闭终端窗口不会停止 Agent；再次点击卡片上的 **Focus** 或左侧 Agent 名称会重新连接同一个 Session。
@@ -101,18 +102,18 @@ npm run dev
 
 1. 点击左下角齿轮进入 **Settings → General**，选择简体中文或 English，再把字号和主题调到舒服的状态。
 2. 点击右上角 **Discover**。
-3. 根据进程的中英文关键词识别 Codex/AI CLI 任务；需要时点击 **Focus**，把该进程的真实终端窗口直接聚焦到屏幕中央。
+3. 根据进程的中英文关键词和 CODEX / CLAUDE / ANTIGRAVITY 分类识别 AI CLI 任务；需要时点击 **Focus**，把该进程的真实终端窗口直接聚焦到屏幕中央。
 4. 勾选一个或多个进程，选择目标 Project，再点击 **Add selected**。
 5. 回到 Dashboard，点击卡片底部 **Focus**，或单击左侧 Agent 名称并将窗口居中显示。
 
 要修改 Project 名称、图标或颜色，可点击 Project 页面右上角的 **Edit Project**。左侧当前 Project 旁边也会常驻一个金色铅笔按钮。
 
-要建立一个以后可以自动恢复的 Codex Agent：
+要建立一个以后可以自动恢复的 AI CLI Agent：
 
 1. 在目标 Project 中点击 **Add Agent**。
 2. 填写名称和工作目录。
-3. 填写一个唯一的 tmux Session，例如 `product-roadmap-codex`。
-4. Launch command 填写 `codex`。
+3. 填写一个唯一的 tmux Session，例如 `product-roadmap-codex`、`research-claude` 或 `release-agy`。
+4. Type 选择对应类型；Launch command 分别填写 `codex`、`claude` 或 `agy`。
 5. **Include in workspace restore** 默认已勾选；如果不希望恢复时打开它，再手动取消。
 6. 保存后点击 Project 右侧的 **Restore**。
 
@@ -136,7 +137,7 @@ v0.3.0 是加入应用内更新功能的第一个版本，因此从 v0.2.2 升�
 | 状态 | 含义 |
 | --- | --- |
 | Running | 程序正在运行或持续提供服务 |
-| Thinking | Codex 最近有活动，或输出中显示正在分析、搜索、生成 |
+| Thinking | AI CLI 最近有活动，或输出中显示正在分析、搜索、生成 |
 | Waiting | 输出显示正在等待用户输入、确认或审批 |
 | Idle | 进程存在，但当前活动很低 |
 | Finished | 最后一段输出明确显示任务完成 |
@@ -147,11 +148,15 @@ tmux Agent 的最后输出可直接读取。其他程序若要显示准确的最
 
 ## “不会重复打开终端”的边界
 
-Agent Console 会为每个 Agent ID 生成独立的终端窗口身份，再通过窗口 ID 精确聚焦；即使两个 Agent 的名称和可见标题相同，也不会互相串台。对于正在运行但无法准确定位窗口的 PID，它会停止操作并提示，而不会贸然重复启动一份进程。
+Agent Console 会为每个 Agent ID 生成独立的终端窗口身份，再通过窗口 ID 精确聚焦；即使两个 Agent 的名称和可见标题相同，也不会互相串台。它会依次从进程的 stdin、stdout、stderr 与内核控制 TTY 中寻找真实交互终端，因此也支持 Antigravity 将输出重定向到日志文件的运行方式。已建立的精确窗口 ID 会被缓存，CLI 快速重写窗口标题时也会重新写入身份并重试。对于正在运行但仍无法准确定位窗口的 PID，它会停止操作并提示，而不会贸然重复启动一份进程。
 
 发现界面的 **Focus** 会先通过所选进程自己的 TTY 写入一次性唯一窗口身份，再按精确身份恢复、居中和激活窗口。它不会用共享的 GNOME Terminal 服务 PID 或模糊标题猜测窗口；无法建立准确关联时会明确报错，并停止操作。
 
+Claude 会优先使用进程打开的 transcript 或 `--session-id` / `--resume` 参数建立准确关联；普通 `claude` 会话只在该工作目录恰好有一个运行中的 Claude CLI 时使用最近会话作为保守回退。如果同一目录同时运行多个无法区分 session ID 的 Claude CLI，Agent Console 仍会发现、导入、监控并聚焦这些进程，但会暂时留空会话摘要，避免把另一会话的命令显示到错误卡片。
+
 为了获得最稳定的体验，建议长期运行的 Agent 都使用 tmux。正式 deb 会自动安装窗口聚焦组件；从源码运行或使用 AppImage 时，需要系统已有 `wmctrl` 或 `xdotool`。
+
+界面中的 OpenAI、ChatGPT、Anthropic、Claude、Google 与 Gemini 标识仅用于辨认兼容的本地 CLI；相关商标归各自所有者所有，不表示这些公司对 Agent Console 的赞助或背书。
 
 ## 手机遥控的启用边界
 

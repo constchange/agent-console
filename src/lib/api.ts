@@ -8,6 +8,7 @@ import type {
   RuntimeSnapshot,
   UpdateState,
 } from '../../shared/types'
+import { isAiCliKind } from '../../shared/types'
 import { CORE_PROTOCOL_VERSION } from '../../shared/core-protocol'
 import type { RemoteSettingsState } from '../../shared/remote-settings'
 import { detectBrowserLanguage } from './i18n'
@@ -67,12 +68,12 @@ const seed = (
 
 previewState.agents = [
   seed('product-planner', 'product', 'Product Planner', '◇', '#55a6ff', 'codex', 0),
-  seed('product-researcher', 'product', 'Product Researcher', '◇', '#55a6ff', 'codex', 1),
-  seed('product-reviewer', 'product', 'Product Reviewer', '◇', '#55a6ff', 'codex', 2),
+  seed('product-researcher', 'product', 'Product Researcher', '◇', '#55a6ff', 'claude', 1),
+  seed('product-reviewer', 'product', 'Product Reviewer', '◇', '#55a6ff', 'antigravity', 2),
   seed('release-agent', 'product', 'Release Agent', '◇', '#55a6ff', 'codex', 3),
-  seed('sales-assistant', 'sales', 'Sales Assistant', '↗', '#54c79b', 'codex', 0),
+  seed('sales-assistant', 'sales', 'Sales Assistant', '↗', '#54c79b', 'claude', 0),
   seed('crm-sync', 'sales', 'CRM Sync', '◉', '#f6b94b', 'worker', 1),
-  seed('operations-agent', 'management', 'Operations Agent', '◆', '#a478ff', 'codex', 0),
+  seed('operations-agent', 'management', 'Operations Agent', '◆', '#a478ff', 'antigravity', 0),
   seed('reporting-dashboard', 'management', 'Reporting Dashboard', '▰', '#f6b94b', 'backend', 1),
 ]
 
@@ -86,14 +87,14 @@ function createPreviewUpdateState(): UpdateState {
   if (previewPhase === 'available') {
     return {
       phase: 'available',
-      currentVersion: '0.5.6',
-      availableVersion: '0.5.7',
-      releaseName: 'Agent Console v0.5.7',
-      releaseNotes: '• Improves Agent discovery on Linux Mint.\n• Adds clearer update diagnostics.\n• Keeps all existing Project and Agent data.',
-      releaseDate: '2026-08-05T00:00:00.000Z',
+      currentVersion: '0.5.7',
+      availableVersion: '0.5.10',
+      releaseName: 'Agent Console v0.5.10',
+      releaseNotes: '• Adds Claude Code and Antigravity CLI discovery.\n• Reads provider-aware local session summaries and status.\n• Keeps all existing Project and Agent data.',
+      releaseDate: '2026-08-12T00:00:00.000Z',
       progress: null,
       lastCheckedAt: '2026-08-05T00:00:00.000Z',
-      message: 'Agent Console v0.5.7 is available.',
+      message: 'Agent Console v0.5.10 is available.',
       installationKind: 'appimage',
       canCheck: true,
       canDownload: true,
@@ -103,7 +104,7 @@ function createPreviewUpdateState(): UpdateState {
 
   return {
     phase: 'disabled',
-    currentVersion: '0.5.7-preview',
+    currentVersion: '0.5.10-preview',
     availableVersion: null,
     releaseName: null,
     releaseNotes: null,
@@ -121,7 +122,7 @@ function createPreviewUpdateState(): UpdateState {
 const previewUpdateState = createPreviewUpdateState()
 
 const previewCoreHealth: CoreHealth = {
-  appVersion: '0.5.7-preview',
+  appVersion: '0.5.10-preview',
   protocolVersion: CORE_PROTOCOL_VERSION,
   startedAt: new Date().toISOString(),
   pid: 0,
@@ -186,10 +187,10 @@ function runtimeAgent(agent: AgentConfig, index: number): RuntimeAgent {
     status,
     lastUpdated: new Date().toISOString(),
     lastOutput: output[status],
-    processName: agent.kind === 'codex' ? 'codex' : agent.kind === 'backend' ? 'node' : 'python3',
+    processName: agent.kind === 'codex' ? 'codex' : agent.kind === 'claude' ? 'claude' : agent.kind === 'antigravity' ? 'agy' : agent.kind === 'backend' ? 'node' : 'python3',
     processState: status === 'thinking' || status === 'running' ? 'R+' : 'S+',
     terminalOpen: index < 4,
-    codexSession: agent.kind === 'codex' ? {
+    aiSession: isAiCliKind(agent.kind) ? {
       createdAt: new Date(Date.now() - (index + 1) * 3_600_000).toISOString(),
       firstPrompt: ['Review the product roadmap and identify the most important next step', 'Research the strongest implementation options for this feature', 'Audit the current product changes and list concrete regressions', 'Prepare a verified desktop release for installation', 'Prepare today’s sales follow-up plan', 'Summarize this week’s operational risks'][index] ?? 'Review this project',
       latestPrompt: ['Implement the selected roadmap improvements and verify the desktop build', 'Compare the latest findings and recommend one direction', 'Run the final checks and report only actionable issues', 'Build the deb package and verify its metadata and contents', 'Turn the latest customer notes into concrete follow-up actions', 'Check whether all operating tasks finished successfully'][index] ?? 'Check the latest work',
@@ -225,6 +226,48 @@ function previewSnapshot(): RuntimeSnapshot {
         status: 'thinking',
         keywords: ['product-roadmap', 'roadmap', '产品规划'],
       },
+      {
+        id: 'process-5932',
+        name: 'Claude · customer-research',
+        suggestedName: 'Claude · customer-research',
+        emoji: 'C',
+        color: '#d97757',
+        kind: 'claude',
+        pid: 5_932,
+        ppid: 5_901,
+        cpu: 3.8,
+        memory: 1.7,
+        runtimeSeconds: 2_186,
+        command: 'claude',
+        args: 'claude --continue',
+        cwd: '/home/user/Projects/customer-research',
+        tmuxSession: '',
+        terminalTitle: 'C Claude · customer-research',
+        lastOutput: 'Comparing the latest interview findings…',
+        status: 'running',
+        keywords: ['customer-research', 'interviews', '用户研究'],
+      },
+      {
+        id: 'process-6184',
+        name: 'Antigravity · release-checks',
+        suggestedName: 'Antigravity · release-checks',
+        emoji: 'A',
+        color: '#8b5cf6',
+        kind: 'antigravity',
+        pid: 6_184,
+        ppid: 6_101,
+        cpu: 5.2,
+        memory: 1.9,
+        runtimeSeconds: 1_504,
+        command: 'agy',
+        args: 'agy --continue',
+        cwd: '/home/user/Projects/release-checks',
+        tmuxSession: 'release-checks',
+        terminalTitle: 'A Antigravity · release-checks',
+        lastOutput: 'Running the desktop release acceptance checks…',
+        status: 'thinking',
+        keywords: ['release-checks', 'desktop', '发布验收'],
+      },
     ],
     capabilities: {
       platform: 'linux',
@@ -244,7 +287,7 @@ const previewApi: AgentConsoleApi = {
     state: previewState,
     stateRevision: previewStateRevision,
     snapshot: previewSnapshot(),
-    appVersion: '0.5.7-preview',
+    appVersion: '0.5.10-preview',
     updateState: previewUpdateState,
     stateNotice: null,
     core: previewCoreHealth,

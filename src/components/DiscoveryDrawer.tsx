@@ -110,9 +110,10 @@ export function DiscoveryDrawer({
         </header>
 
         <div className="drawer-summary">
-          <div><strong>{snapshot.discovered.length}</strong><span>{t('UNASSIGNED')}</span></div>
+          <div><strong>{snapshot.discovered.length}</strong><span>{t('ALL AI')}</span></div>
           <div><strong>{snapshot.discovered.filter((item) => item.kind === 'codex').length}</strong><span>CODEX</span></div>
-          <div><strong>{snapshot.discovered.filter((item) => Boolean(item.tmuxSession)).length}</strong><span>TMUX</span></div>
+          <div><strong>{snapshot.discovered.filter((item) => item.kind === 'claude').length}</strong><span>CLAUDE</span></div>
+          <div><strong>{snapshot.discovered.filter((item) => item.kind === 'antigravity').length}</strong><span>ANTIGRAVITY</span></div>
         </div>
 
         <label className="drawer-search">

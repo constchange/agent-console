@@ -21,6 +21,11 @@ const processInfo = (overrides: Partial<ProcessInfo> = {}): ProcessInfo => ({
 describe('process classification', () => {
   it('identifies the supported runtime families', () => {
     expect(classifyProcess('codex', 'codex --full-auto')).toBe('codex')
+    expect(classifyProcess('claude', 'claude --resume 019fe14c-e23f-7000-8000-000000000001')).toBe('claude')
+    expect(classifyProcess('claude.exe', '/opt/@anthropic-ai/claude-code/cli.js')).toBe('claude')
+    expect(classifyProcess('agy', 'agy --continue')).toBe('antigravity')
+    expect(classifyProcess('antigravity', 'antigravity --type=renderer')).toBeNull()
+    expect(classifyProcess('language_server', 'language_server --override_ide_name antigravity')).toBeNull()
     expect(classifyProcess('node', 'node /repo/node_modules/vite/bin/vite.js')).toBe('backend')
     expect(classifyProcess('python3', 'python3 worker.py')).toBe('worker')
     expect(classifyProcess('python3', 'python3 analysis.py')).toBe('python')
@@ -61,11 +66,13 @@ describe('status inference', () => {
     expect(inferStatus(processInfo(), 'shell ready', 'codex')).toBe('idle')
   })
 
-  it('keeps a structured active Codex task running even while its process is sleeping', () => {
+  it('keeps a structured active AI CLI task running even while its process is sleeping', () => {
     const sleepingCodex = processInfo({ processState: 'Sl+', cpu: 0.1 })
     expect(inferStatus(sleepingCodex, '', 'codex', null, 0, true)).toBe('running')
     expect(inferStatus(sleepingCodex, 'Previous task completed successfully', 'codex', null, 0, true)).toBe('running')
     expect(inferStatus(sleepingCodex, '', 'codex', null, 0, false)).toBe('idle')
+    expect(inferStatus({ ...sleepingCodex, kind: 'claude' }, '', 'claude', null, 0, true)).toBe('running')
+    expect(inferStatus({ ...sleepingCodex, kind: 'antigravity' }, '', 'antigravity', null, 0, true)).toBe('running')
   })
 
   it('honors a manual override', () => {
@@ -105,16 +112,40 @@ describe('system output parsers', () => {
     expect(discovered).toEqual([])
   })
 
-  it('discovers Codex inside tmux while skipping non-AI tmux panes', () => {
+  it('discovers every supported AI CLI inside tmux while skipping non-AI tmux panes', () => {
     const codex = processInfo({ pid: 3300, ppid: 3200, command: 'codex', args: 'codex', kind: 'codex' })
+    const claude = processInfo({ pid: 5500, ppid: 5400, command: 'claude', args: 'claude', kind: 'claude' })
+    const antigravity = processInfo({ pid: 6600, ppid: 6500, command: 'agy', args: 'agy', kind: 'antigravity' })
     const shell = processInfo({ pid: 4400, ppid: 4300, command: 'bash', args: 'bash', kind: 'terminal' })
     const panes = parseTmuxOutput([
       'ai\tmain\t%1\t3200\tcodex\t/home/user/ai\t1\t0\t1720000000',
       'shell\tmain\t%2\t4300\tbash\t/home/user/shell\t1\t0\t1720000000',
+      'review\tmain\t%3\t5400\tclaude\t/home/user/review\t1\t0\t1720000000',
+      'build\tmain\t%4\t6500\tagy\t/home/user/build\t1\t0\t1720000000',
     ].join('\n'))
-    const discovered = buildDiscovered([codex, shell], panes, [])
-    expect(discovered).toHaveLength(1)
-    expect(discovered[0]).toMatchObject({ kind: 'codex', tmuxSession: 'ai', pid: 3300 })
+    const discovered = buildDiscovered([codex, claude, antigravity, shell], panes, [])
+    expect(discovered).toHaveLength(3)
+    expect(discovered).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'codex', tmuxSession: 'ai', pid: 3300 }),
+      expect.objectContaining({ kind: 'claude', tmuxSession: 'review', pid: 5500 }),
+      expect.objectContaining({ kind: 'antigravity', tmuxSession: 'build', pid: 6600 }),
+    ]))
+  })
+
+  it('discovers direct Codex, Claude, and Antigravity CLI processes only', () => {
+    const discovered = buildDiscovered([
+      processInfo({ pid: 3300, command: 'codex', args: 'codex', kind: 'codex' }),
+      processInfo({ pid: 4400, command: 'claude', args: 'claude', kind: 'claude' }),
+      processInfo({ pid: 5500, command: 'agy', args: 'agy', kind: 'antigravity' }),
+      processInfo({ pid: 6600, command: 'bash', args: 'bash', kind: 'terminal' }),
+      processInfo({ pid: 7700, command: 'claude', args: 'claude --print', kind: 'claude', tty: '?' }),
+    ], [], [])
+    expect(discovered.map((item) => item.kind).sort()).toEqual(['antigravity', 'claude', 'codex'])
+    expect(discovered.map((item) => item.name)).toEqual(expect.arrayContaining([
+      'Codex · project',
+      'Claude · project',
+      'Antigravity · project',
+    ]))
   })
 
   it('parses tmux panes', () => {

@@ -14,6 +14,7 @@ import type { DragEvent } from 'react'
 import type { AgentConfig, ConsoleState, Project, ProjectGroup, RuntimeSnapshot } from '../../shared/types'
 import { STATUS_META } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import { ProviderLogo } from './ProviderLogo'
 
 const GROUP_DRAG = 'application/x-agent-console-group'
 const PROJECT_DRAG = 'application/x-agent-console-project'
@@ -287,6 +288,7 @@ export function Sidebar({
                                   <GripVertical className="tree-grip" size={11} aria-hidden="true" />
                                   <span className="tree-agent__line" style={{ background: project.color }} />
                                   <span className="tree-agent__status" style={{ background: meta.color }} />
+                                  <ProviderLogo kind={agent.kind} variant="tree" />
                                   <button onClick={() => onOpenAgent(agent.id)} title={t('Focus and center {{name}}', { name: agent.name })}>{agent.name}</button>
                                   <small>{t(meta.label)}</small>
                                   <button className="tree-action" onClick={() => onEditAgent(agent)} title={t('Edit agent')}>

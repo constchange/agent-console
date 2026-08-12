@@ -11,8 +11,9 @@ import type {
   RuntimeSnapshot,
   TmuxPaneInfo,
 } from '../../shared/types'
+import { isAiCliKind } from '../../shared/types'
 import { classifyProcess, inferStatus, suggestedPresentation } from './classification'
-import { CodexSessionInspector } from './codex-session-inspector'
+import { AiSessionInspector } from './ai-session-inspector'
 import { SystemManager } from './system-manager'
 
 const execFileAsync = promisify(execFile)
@@ -137,6 +138,10 @@ function processDescendants(rootPid: number, processes: ProcessInfo[]): ProcessI
 function bestPaneProcess(pane: TmuxPaneInfo, processes: ProcessInfo[]): ProcessInfo | null {
   const root = processes.find((item) => item.pid === pane.panePid) ?? null
   const descendants = processDescendants(pane.panePid, processes)
+  const aiCli = descendants
+    .filter((item) => isAiCliKind(item.kind))
+    .sort((a, b) => a.pid - b.pid)
+  if (aiCli.length) return aiCli[0]
   const preferred = descendants
     .filter((item) => item.kind && item.kind !== 'terminal' && item.kind !== 'tmux')
     .sort((a, b) => b.cpu - a.cpu || b.pid - a.pid)
@@ -191,7 +196,7 @@ function findAgentProcess(
 }
 
 function isPotentialMatch(processInfo: ProcessInfo, state: ConsoleState): boolean {
-  if (processInfo.kind === 'codex') return true
+  if (isAiCliKind(processInfo.kind)) return true
   return state.agents.some((agent) => {
     if (agent.pid === processInfo.pid) return true
     const matcher = safeRegex(agent.matchPattern)
@@ -265,6 +270,10 @@ function displayName(processInfo: ProcessInfo): string {
   switch (processInfo.kind) {
     case 'codex':
       return location ? `Codex · ${location}` : 'Codex'
+    case 'claude':
+      return location ? `Claude · ${location}` : 'Claude'
+    case 'antigravity':
+      return location ? `Antigravity · ${location}` : 'Antigravity'
     case 'backend':
       return location ? `Backend · ${location}` : 'Backend'
     case 'worker':
@@ -288,8 +297,8 @@ function displayName(processInfo: ProcessInfo): string {
 
 const KEYWORD_STOPWORDS = new Set([
   'agent', 'console', 'terminal', 'process', 'command', 'bash', 'zsh', 'fish', 'shell',
-  'node', 'python', 'codex', 'tmux', 'usr', 'bin', 'home', 'opt', 'local', 'dev',
-  'run', 'start', 'serve', 'main', 'index', 'true', 'false', 'null', 'undefined',
+  'node', 'python', 'codex', 'claude', 'antigravity', 'agy', 'tmux', 'usr', 'bin', 'home', 'opt', 'local', 'dev',
+  'run', 'start', 'serve', 'main', 'index', 'request', 'user', 'true', 'false', 'null', 'undefined',
   'the', 'and', 'for', 'with', 'from', 'this', 'that', 'ready', 'waiting', 'running',
 ])
 
@@ -330,21 +339,24 @@ export function buildDiscovered(
 
   for (const pane of panes) {
     const processInfo = bestPaneProcess(pane, processes)
-    const isCodex = processInfo?.kind === 'codex' || pane.currentCommand.toLocaleLowerCase() === 'codex'
-    if (!isCodex) continue
+    const paneKind = isAiCliKind(processInfo?.kind)
+      ? processInfo.kind
+      : classifyProcess(pane.currentCommand, pane.currentCommand, pane.paneId)
+    if (!isAiCliKind(paneKind)) continue
     if (processInfo) {
       paneProcessPids.add(processInfo.pid)
       for (const descendant of processDescendants(pane.panePid, processes)) paneProcessPids.add(descendant.pid)
     }
     if (configuredSessions.has(pane.session)) continue
-    const presentation = suggestedPresentation('codex')
-    const name = `Codex · ${pane.session}`
+    const presentation = suggestedPresentation(paneKind)
+    const providerName = paneKind === 'codex' ? 'Codex' : paneKind === 'claude' ? 'Claude' : 'Antigravity'
+    const name = `${providerName} · ${pane.session}`
     discovered.push({
       id: `tmux-${pane.session}-${pane.paneId.replace('%', '')}`,
       name,
       suggestedName: name,
       ...presentation,
-      kind: 'codex',
+      kind: paneKind,
       pid: processInfo?.pid ?? pane.panePid,
       ppid: processInfo?.ppid ?? null,
       cpu: processInfo?.cpu ?? 0,
@@ -356,7 +368,7 @@ export function buildDiscovered(
       tmuxSession: pane.session,
       terminalTitle: `${presentation.emoji} ${name}`,
       lastOutput: lastMeaningfulLine(pane.lastOutput),
-      status: inferStatus(processInfo, pane.lastOutput, 'codex', null, pane.activityAt),
+      status: inferStatus(processInfo, pane.lastOutput, paneKind, null, pane.activityAt),
       keywords: extractProcessKeywords(
         path.basename(pane.cwd || processInfo?.cwd || ''),
         pane.session,
@@ -369,7 +381,13 @@ export function buildDiscovered(
   }
 
   for (const processInfo of processes) {
-    if (processInfo.kind !== 'codex' || configuredPids.has(processInfo.pid) || paneProcessPids.has(processInfo.pid)) continue
+    const interactiveTty = Boolean(processInfo.tty && processInfo.tty !== '?' && processInfo.tty !== '-')
+    if (
+      !isAiCliKind(processInfo.kind)
+      || !interactiveTty
+      || configuredPids.has(processInfo.pid)
+      || paneProcessPids.has(processInfo.pid)
+    ) continue
     const presentation = suggestedPresentation(processInfo.kind)
     const name = displayName(processInfo)
     discovered.push({
@@ -400,20 +418,66 @@ export function buildDiscovered(
   return discovered.sort((a, b) => b.cpu - a.cpu)
 }
 
+async function enrichDiscoveredAiSessions(
+  discovered: DiscoveredItem[],
+  processes: ProcessInfo[],
+  aiSessions: AiSessionInspector,
+): Promise<DiscoveredItem[]> {
+  const claudeProcessesByCwd = new Map<string, number>()
+  for (const processInfo of processes) {
+    if (processInfo.kind !== 'claude' || !processInfo.cwd) continue
+    const cwd = path.resolve(processInfo.cwd)
+    claudeProcessesByCwd.set(cwd, (claudeProcessesByCwd.get(cwd) ?? 0) + 1)
+  }
+
+  return Promise.all(discovered.map(async (item) => {
+    const processInfo = item.pid ? processes.find((candidate) => candidate.pid === item.pid) : null
+    if (!processInfo || !isAiCliKind(processInfo.kind)) return item
+    const runtime = await aiSessions.inspectRuntime(
+      processInfo,
+      processInfo.kind !== 'claude'
+        || !processInfo.cwd
+        || (claudeProcessesByCwd.get(path.resolve(processInfo.cwd)) ?? 0) <= 1,
+    )
+    if (!runtime) return item
+    return {
+      ...item,
+      status: inferStatus(processInfo, item.lastOutput, item.kind, null, 0, runtime.taskActive),
+      lastOutput: runtime.summary.latestPrompt || item.lastOutput,
+      keywords: extractProcessKeywords(
+        runtime.summary.latestPrompt,
+        runtime.summary.firstPrompt,
+        ...item.keywords,
+      ),
+    }
+  }))
+}
+
 async function buildRuntimeAgents(
   state: ConsoleState,
   processes: ProcessInfo[],
   panes: TmuxPaneInfo[],
-  codexSessions: CodexSessionInspector,
+  aiSessions: AiSessionInspector,
 ): Promise<RuntimeAgent[]> {
   const capturedAt = new Date().toISOString()
+  const claudeProcessesByCwd = new Map<string, number>()
+  for (const processInfo of processes) {
+    if (processInfo.kind !== 'claude' || !processInfo.cwd) continue
+    const cwd = path.resolve(processInfo.cwd)
+    claudeProcessesByCwd.set(cwd, (claudeProcessesByCwd.get(cwd) ?? 0) + 1)
+  }
   return Promise.all(
     state.agents.map(async (agent) => {
       const { processInfo, pane } = findAgentProcess(agent, processes, panes)
       const logOutput = await readFileTail(agent.logPath)
       const rawOutput = logOutput || pane?.lastOutput || ''
-      const codexRuntime = agent.kind === 'codex' && processInfo
-        ? await codexSessions.inspectRuntime(processInfo.pid)
+      const aiRuntime = isAiCliKind(agent.kind) && processInfo
+        ? await aiSessions.inspectRuntime(
+            processInfo,
+            processInfo.kind !== 'claude'
+              || !processInfo.cwd
+              || (claudeProcessesByCwd.get(path.resolve(processInfo.cwd)) ?? 0) <= 1,
+          )
         : null
       return {
         ...agent,
@@ -427,14 +491,14 @@ async function buildRuntimeAgents(
           agent.kind,
           agent.statusOverride,
           pane?.activityAt,
-          codexRuntime?.taskActive ?? null,
+          aiRuntime?.taskActive ?? null,
         ),
         lastUpdated: capturedAt,
         lastOutput: lastMeaningfulLine(rawOutput) || (processInfo ? processInfo.args.slice(-500) : 'No live process matched'),
         processName: processInfo?.command ?? '',
         processState: processInfo?.processState ?? '',
         terminalOpen: false,
-        codexSession: codexRuntime?.summary ?? null,
+        aiSession: aiRuntime?.summary ?? null,
       }
     }),
   )
@@ -447,7 +511,7 @@ export class ProcessMonitor {
   private rescanWithDiscovery = false
   private activeClients = 0
   private snapshot: RuntimeSnapshot | null = null
-  private readonly codexSessions = new CodexSessionInspector()
+  private readonly aiSessions = new AiSessionInspector()
   private readonly listeners = new Set<(snapshot: RuntimeSnapshot) => void>()
 
   constructor(
@@ -533,8 +597,10 @@ export class ProcessMonitor {
     }
     const configuredSessions = new Set(state.agents.map((agent) => agent.tmuxSession).filter(Boolean))
     const panes = await listTmuxPanes(capabilities.tmux, includeDiscovery ? null : configuredSessions)
-    const agents = await buildRuntimeAgents(state, processes, panes, this.codexSessions)
-    const discovered = includeDiscovery ? buildDiscovered(processes, panes, agents) : []
+    const agents = await buildRuntimeAgents(state, processes, panes, this.aiSessions)
+    const discovered = includeDiscovery
+      ? await enrichDiscoveredAiSessions(buildDiscovered(processes, panes, agents), processes, this.aiSessions)
+      : []
     return {
       capturedAt: new Date().toISOString(),
       agents,

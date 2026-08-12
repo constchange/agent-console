@@ -72,7 +72,7 @@ function sanitizeAgent(value: Partial<AgentConfig>, index: number, projects: Pro
     : [...validProjects][0] ?? 'inbox'
   const project = projects.find((candidate) => candidate.id === projectId)
   const terminal = TERMINALS.includes(value.terminalApp as TerminalApp) ? value.terminalApp! : 'auto'
-  const knownKinds = ['codex', 'terminal', 'backend', 'worker', 'python', 'node', 'docker', 'tmux', 'process']
+  const knownKinds = ['codex', 'claude', 'antigravity', 'terminal', 'backend', 'worker', 'python', 'node', 'docker', 'tmux', 'process']
   const knownStatuses = ['thinking', 'running', 'waiting', 'idle', 'finished', 'error', 'stopped', 'offline']
   const name = text(value.name, `Agent ${index + 1}`, 100)
 

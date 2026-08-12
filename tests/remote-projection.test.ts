@@ -14,7 +14,7 @@ describe('remote-safe projection', () => {
         order: 0, pid: 1234, statusOverride: null, cpu: 1, memory: 2, runtimeSeconds: 3, status: 'waiting',
         lastUpdated: '2026-08-06T20:00:00.000Z', lastOutput: 'private output', processName: 'codex',
         processState: 'S+', terminalOpen: true,
-        codexSession: {
+        aiSession: {
           createdAt: '2026-08-06T19:00:00.000Z',
           goal: 'private live goal',
           firstPrompt: 'private first prompt',
