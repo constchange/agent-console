@@ -81,7 +81,7 @@ function hydrateSnapshot(state: ConsoleState, snapshot: RuntimeSnapshot, i18n: I
       processName: '',
       processState: '',
       terminalOpen: false,
-      codexSession: null,
+      aiSession: null,
     }
   })
   return { ...snapshot, agents }

@@ -31,8 +31,8 @@ async function run() {
 
   const metrics = await window.webContents.executeJavaScript(`(() => {
     const grid = document.querySelector('.agent-grid')
-    const cards = [...document.querySelectorAll('.agent-card--codex')]
-    if (!grid || cards.length !== 4) throw new Error('Expected four Codex preview cards')
+    const cards = [...document.querySelectorAll('.agent-card--ai')]
+    if (!grid || cards.length !== 4) throw new Error('Expected four AI CLI preview cards')
     const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
     const dimensions = cards.map((card) => {
       const bounds = card.getBoundingClientRect()
@@ -43,9 +43,9 @@ async function run() {
     const projectLabel = document.querySelector('.tree-project__main span:last-child')
     const agentLabel = document.querySelector('.tree-agent > button:not(.tree-action)')
     const notePlacementValid = cards.every((card) => {
-      const summaries = card.querySelector('.codex-card__summaries')?.getBoundingClientRect()
-      const note = card.querySelector('.codex-card__note')?.getBoundingClientRect()
-      const status = card.querySelector('.codex-card__status')?.getBoundingClientRect()
+      const summaries = card.querySelector('.ai-card__summaries')?.getBoundingClientRect()
+      const note = card.querySelector('.ai-card__note')?.getBoundingClientRect()
+      const status = card.querySelector('.ai-card__status')?.getBoundingClientRect()
       return summaries && note && status && summaries.bottom <= note.top + 1 && note.bottom <= status.top + 1
     })
     const goalColorsValid = cards.every((card) => {
@@ -54,15 +54,29 @@ async function run() {
       const projectName = card.querySelector('.agent-project-name')
       return projectName && getComputedStyle(goal).color === getComputedStyle(projectName).color
     })
+    const providerLogos = cards.map((card) => {
+      const logo = card.querySelector('.provider-logo--card')
+      const mark = logo?.querySelector('.provider-logo__mark')
+      const logoStyle = logo ? getComputedStyle(logo) : null
+      const style = mark ? getComputedStyle(mark) : null
+      return {
+        provider: logo?.dataset.provider ?? '',
+        width: Math.round(Number.parseFloat(logoStyle?.width ?? '0')),
+        height: Math.round(Number.parseFloat(logoStyle?.height ?? '0')),
+        mask: style?.webkitMaskImage ?? style?.maskImage ?? 'none',
+      }
+    })
     return {
       columns,
       cards: cards.length,
       dimensions,
-      summaries: cards.map((card) => card.querySelectorAll('.codex-card__summary').length),
-      noteSections: cards.map((card) => card.querySelectorAll('.codex-card__note').length),
+      summaries: cards.map((card) => card.querySelectorAll('.ai-card__summary').length),
+      noteSections: cards.map((card) => card.querySelectorAll('.ai-card__note').length),
       goalLabels: cards.filter((card) => card.querySelector('.agent-title-goal')).length,
       notePlacementValid,
       goalColorsValid,
+      providerLogos,
+      sidebarProviderLogos: document.querySelectorAll('.tree-agent .provider-logo--tree').length,
       sidebar: {
         projectHeight: Math.round(Number.parseFloat(projectRow ? getComputedStyle(projectRow).height : '0')),
         agentHeight: Math.round(Number.parseFloat(agentRow ? getComputedStyle(agentRow).height : '0')),
@@ -72,7 +86,7 @@ async function run() {
         agentFontSize: Number.parseFloat(agentLabel ? getComputedStyle(agentLabel).fontSize : '0'),
       },
       visibleFocusButtons: cards.filter((card) => {
-        const button = card.querySelector('.codex-card__actions .action-button--primary')
+        const button = card.querySelector('.ai-card__actions .action-button--primary')
         if (!button) return false
         const style = getComputedStyle(button)
         const bounds = button.getBoundingClientRect()
@@ -91,6 +105,9 @@ async function run() {
     || metrics.goalLabels !== 2
     || !metrics.notePlacementValid
     || !metrics.goalColorsValid
+    || JSON.stringify(metrics.providerLogos.map((logo) => logo.provider)) !== JSON.stringify(['openai', 'anthropic', 'google', 'openai'])
+    || metrics.providerLogos.some((logo) => logo.width !== 28 || logo.height !== 28 || logo.mask === 'none')
+    || metrics.sidebarProviderLogos !== 8
     || metrics.sidebar.projectHeight !== 28
     || metrics.sidebar.agentHeight !== 24
     || !sidebarLineHeightValid
@@ -112,7 +129,7 @@ async function run() {
       previewImages: document.querySelectorAll('.discovery-drawer img').length,
     }
   })()`)
-  if (!discoveryMetrics.open || discoveryMetrics.items !== 1 || discoveryMetrics.focusButtons !== 1 || discoveryMetrics.previewPanels || discoveryMetrics.previewImages) {
+  if (!discoveryMetrics.open || discoveryMetrics.items !== 3 || discoveryMetrics.focusButtons !== 3 || discoveryMetrics.previewPanels || discoveryMetrics.previewImages) {
     throw new Error(`Discovery focus layout regression: ${JSON.stringify(discoveryMetrics)}`)
   }
   await window.webContents.executeJavaScript(`document.querySelector('.discovery-item > footer .text-button').click()`)
@@ -133,10 +150,10 @@ async function run() {
   const restoredColumns = await window.webContents.executeJavaScript(`getComputedStyle(document.querySelector('.agent-grid')).gridTemplateColumns.split(' ').filter(Boolean).length`)
   if (restoredColumns !== 4) throw new Error(`Agent card grid did not return to four columns: ${restoredColumns}`)
 
-  await window.webContents.executeJavaScript(`document.querySelector('.codex-card__delete').click()`)
+  await window.webContents.executeJavaScript(`document.querySelector('.ai-card__delete').click()`)
   await wait(100)
   const deleteConfirmation = await window.webContents.executeJavaScript(`Boolean(document.querySelector('.agent-delete-dialog .delete-confirmation'))`)
-  if (!deleteConfirmation) throw new Error('The Codex card delete control did not open its confirmation dialog')
+  if (!deleteConfirmation) throw new Error('The AI CLI card delete control did not open its confirmation dialog')
   await window.webContents.executeJavaScript(`(() => {
     const keep = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Keep it')
     if (!keep) throw new Error('Delete confirmation cancel control was not rendered')
@@ -164,22 +181,44 @@ async function run() {
       save.click()
     })()`)
     await wait(250)
+    await window.webContents.executeJavaScript(`document.querySelector('.modal__header .icon-button')?.click()`)
+    await wait(100)
     themeMetrics.push(await window.webContents.executeJavaScript(`(() => {
       const shell = document.querySelector('.app-shell')
       const style = getComputedStyle(shell)
       const sidebar = document.querySelector('.sidebar')
       const card = document.querySelector('.agent-card')
+      const cardGemini = document.querySelector('.agent-card .provider-logo--google .provider-logo__mark')
+      const sidebarGemini = document.querySelector('.sidebar .provider-logo--google .provider-logo__mark')
+      const cardGeminiStyle = getComputedStyle(cardGemini)
+      const sidebarGeminiStyle = getComputedStyle(sidebarGemini)
       return {
         theme: shell.dataset.theme,
         background: style.getPropertyValue('--theme-bg').trim(),
         shellBackground: style.background,
         sidebar: getComputedStyle(sidebar).background,
         card: getComputedStyle(card).background,
+        cardGeminiImage: cardGeminiStyle.backgroundImage,
+        cardGeminiColor: cardGeminiStyle.backgroundColor,
+        sidebarGeminiImage: sidebarGeminiStyle.backgroundImage,
+        sidebarGeminiColor: sidebarGeminiStyle.backgroundColor,
       }
     })()`))
     const target = path.join(outputDirectory, `${theme}.png`)
     await writeFile(target, (await window.capturePage()).toPNG())
     screenshots.push(target)
+  }
+  const monochromeMetrics = themeMetrics.find((item) => item.theme === 'monochrome')
+  const colorThemeMetrics = themeMetrics.filter((item) => item.theme !== 'monochrome')
+  if (
+    !monochromeMetrics
+    || monochromeMetrics.cardGeminiImage !== 'none'
+    || monochromeMetrics.cardGeminiColor !== 'rgb(0, 0, 0)'
+    || monochromeMetrics.sidebarGeminiImage !== 'none'
+    || monochromeMetrics.sidebarGeminiColor !== 'rgb(255, 255, 255)'
+    || colorThemeMetrics.some((item) => item.cardGeminiImage === 'none' || item.sidebarGeminiImage === 'none')
+  ) {
+    throw new Error(`Provider logo theme regression: ${JSON.stringify(themeMetrics)}`)
   }
   process.stdout.write(`${JSON.stringify({ ok: true, metrics: { ...metrics, narrowColumns, restoredColumns, discoveryMetrics }, themeMetrics, screenshots }, null, 2)}\n`)
   window.destroy()

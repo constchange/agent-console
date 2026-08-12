@@ -14,6 +14,8 @@ export const STATUS_META: Record<AgentStatus, { label: string; color: string; gl
 
 export const KIND_LABEL: Record<AgentKind, string> = {
   codex: 'Codex CLI',
+  claude: 'Claude Code',
+  antigravity: 'Antigravity CLI',
   terminal: 'Terminal',
   backend: 'Backend',
   worker: 'Worker',

@@ -67,4 +67,33 @@ describe('process discovery drawer', () => {
     expect(markup).not.toContain('Preview')
     expect(markup.match(/type="checkbox"/g)).toHaveLength(2)
   })
+
+  it('shows separate Codex, Claude, and Antigravity discovery totals', () => {
+    const aiItems: DiscoveredItem[] = (['codex', 'claude', 'antigravity'] as const).map((kind, index) => ({
+      ...item,
+      id: `process-${index}`,
+      kind,
+      name: kind === 'codex' ? 'Codex' : kind === 'claude' ? 'Claude' : 'Antigravity',
+      command: kind === 'antigravity' ? 'agy' : kind,
+    }))
+    const markup = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <DiscoveryDrawer
+          open
+          snapshot={{ ...snapshot, discovered: aiItems }}
+          projects={[{ id: 'project', groupId: 'workspace', name: 'Sales', emoji: '↗', color: '#54c79b', collapsed: false, order: 0 }]}
+          initialProjectId="project"
+          onClose={vi.fn()}
+          onRefresh={vi.fn()}
+          onImport={vi.fn()}
+          onFocus={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(markup).toContain('ALL AI')
+    expect(markup).toContain('CODEX')
+    expect(markup).toContain('CLAUDE')
+    expect(markup).toContain('ANTIGRAVITY')
+    expect(markup.match(/<strong>1<\/strong>/g)).toHaveLength(3)
+  })
 })

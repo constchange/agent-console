@@ -94,6 +94,7 @@ describe('terminal window identity and focus', () => {
     const windowIdByTty = new Map([['/dev/pts/11', '0x101'], ['/dev/pts/22', '0x202']])
     const activated: string[] = []
     const closed: string[] = []
+    let terminalAcceptsTitle = true
 
     const exec = vi.fn(async (executable: string, args: string[]) => {
       if (executable === 'which') {
@@ -123,6 +124,7 @@ describe('terminal window identity and focus', () => {
         return tty
       },
       writeFile: async (target, data) => {
+        if (!terminalAcceptsTitle) return
         const windowId = windowIdByTty.get(target)
         const title = data.match(/^\u001b]0;(.*)\u0007$/)?.[1]
         const targetWindow = windows.find((item) => item.id === windowId)
@@ -141,12 +143,101 @@ describe('terminal window identity and focus', () => {
     windows[1].title = 'Codex rewrote this title too'
     await expect(manager.listOpenAgentIds([first, second])).resolves.toEqual(new Set([first.id, second.id]))
 
+    terminalAcceptsTitle = false
     await expect(manager.open(second)).resolves.toMatchObject({ ok: true, action: 'focused' })
     await expect(manager.open(first)).resolves.toMatchObject({ ok: true, action: 'focused' })
     expect(activated.slice(-2)).toEqual(['0x202', '0x101'])
 
     await expect(manager.close(second)).resolves.toMatchObject({ ok: true, action: 'closed' })
     expect(closed).toEqual(['0x202'])
+  })
+
+  it('finds an Antigravity terminal through stdin when stdout and stderr are log files', async () => {
+    const target = {
+      ...agent('agent-antigravity', 4404),
+      name: 'Gemini prompt author',
+      kind: 'antigravity' as const,
+      terminalTitle: 'A Antigravity',
+    }
+    const windows: DesktopWindowRecord[] = [
+      { id: '0x404', pid: 9004, title: 'Antigravity CLI' },
+    ]
+    const activated: string[] = []
+    const readTargets: string[] = []
+    const writes: Array<{ target: string; data: string }> = []
+
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'wmctrl') return { stdout: '/usr/bin/wmctrl\n', stderr: '' }
+          throw new Error('unavailable')
+        }
+        if (executable === 'wmctrl' && args[0] === '-lp') {
+          return { stdout: wmctrlOutput(windows), stderr: '' }
+        }
+        if (executable === 'wmctrl' && args[0] === '-i' && args[1] === '-a') {
+          activated.push(args[2])
+          return { stdout: '', stderr: '' }
+        }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => true,
+      readlink: async (path) => {
+        readTargets.push(path)
+        if (path.endsWith('/fd/0')) return '/dev/pts/41'
+        return '/home/user/.gemini/antigravity-cli/log/cli.log'
+      },
+      writeFile: async (path, data) => {
+        writes.push({ target: path, data })
+        const title = data.match(/^\u001b]0;(.*)\u0007$/)?.[1]
+        if (title) windows[0].title = title
+      },
+      delay: async () => undefined,
+    })
+
+    await expect(manager.open(target)).resolves.toMatchObject({ ok: true, action: 'focused' })
+    expect(readTargets).toEqual(['/proc/4404/fd/0'])
+    expect(writes).toEqual([{ target: '/dev/pts/41', data: `\u001b]0;${windowTitle(target)}\u0007` }])
+    expect(activated).toEqual(['0x404'])
+  })
+
+  it('retries the exact TTY identity when a CLI immediately rewrites its title', async () => {
+    const target = agent('agent-title-race', 5505)
+    const windows: DesktopWindowRecord[] = [
+      { id: '0x505', pid: 9005, title: 'Codex CLI' },
+    ]
+    let writeCount = 0
+    const activated: string[] = []
+
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'wmctrl') return { stdout: '/usr/bin/wmctrl\n', stderr: '' }
+          throw new Error('unavailable')
+        }
+        if (executable === 'wmctrl' && args[0] === '-lp') {
+          return { stdout: wmctrlOutput(windows), stderr: '' }
+        }
+        if (executable === 'wmctrl' && args[0] === '-i' && args[1] === '-a') {
+          activated.push(args[2])
+          return { stdout: '', stderr: '' }
+        }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => true,
+      readlink: async (path) => path.endsWith('/fd/0') ? '/dev/pts/55' : '/tmp/codex.log',
+      writeFile: async (_path, data) => {
+        writeCount += 1
+        if (writeCount < 3) return
+        const title = data.match(/^\u001b]0;(.*)\u0007$/)?.[1]
+        if (title) windows[0].title = title
+      },
+      delay: async () => undefined,
+    })
+
+    await expect(manager.open(target)).resolves.toMatchObject({ ok: true, action: 'focused' })
+    expect(writeCount).toBe(3)
+    expect(activated).toEqual(['0x505'])
   })
 
   it('does not mark similarly titled windows as open without an exact Agent identity', async () => {

@@ -1,4 +1,4 @@
-import type { AgentKind, AgentStatus, ProcessInfo } from '../../shared/types'
+import { isAiCliKind, type AgentKind, type AgentStatus, type ProcessInfo } from '../../shared/types'
 
 const TERMINAL_COMMANDS = [
   'gnome-terminal-server',
@@ -23,6 +23,7 @@ const SHELL_COMMANDS = [
 
 export function classifyProcess(command: string, args: string, tty = ''): AgentKind | null {
   const comm = command.toLowerCase()
+  const executable = comm.split('/').at(-1) ?? comm
   const line = `${command} ${args}`.toLowerCase()
   const interactiveTerminal = Boolean(tty && tty !== '?' && tty !== '-')
 
@@ -30,7 +31,20 @@ export function classifyProcess(command: string, args: string, tty = ''): AgentK
   if (TERMINAL_COMMANDS.some((terminal) => comm === terminal || comm.endsWith(`/${terminal}`))) {
     return 'terminal'
   }
-  if (comm === 'codex' || /(^|[\s/])codex([\s]|$)/.test(line)) return 'codex'
+  if (
+    executable === 'codex'
+    || executable === 'codex.exe'
+    || /@openai\/codex(?:\/|\s|$)/.test(line)
+  ) return 'codex'
+  if (
+    executable === 'claude'
+    || executable === 'claude.exe'
+    || /@anthropic-ai\/claude-code(?:\/|\s|$)/.test(line)
+  ) return 'claude'
+  // Antigravity's official terminal executable is `agy`. Deliberately do not
+  // match the Antigravity desktop/Electron binary or its renderer and language
+  // server children: discovery is for the CLI TUI only.
+  if (executable === 'agy' || executable === 'antigravity-cli') return 'antigravity'
   if (/\b(celery|rq worker|bullmq|sidekiq|worker\.py|worker\.js)\b/.test(line)) return 'worker'
   if (/\b(uvicorn|gunicorn|hypercorn|flask run|manage\.py runserver|nest start|next dev|vite|npm run (dev|start|serve))\b/.test(line)) {
     return 'backend'
@@ -55,7 +69,7 @@ export function inferStatus(
   kind: AgentKind,
   statusOverride?: AgentStatus | null,
   activityAt = 0,
-  codexTaskActive: boolean | null = null,
+  aiTaskActive: boolean | null = null,
 ): AgentStatus {
   if (statusOverride) return statusOverride
   if (!processInfo) return 'offline'
@@ -79,17 +93,17 @@ export function inferStatus(
     return 'thinking'
   }
 
-  // Codex frequently sleeps while waiting for model responses, subprocesses,
-  // or tool output. Its instantaneous CPU and Linux process state therefore do
-  // not say whether a turn is running. Prefer the structured task lifecycle
-  // written to the exact JSONL session held open by this Codex process.
-  if (kind === 'codex' && codexTaskActive === true) return 'running'
+  // Interactive AI CLIs frequently sleep while waiting for model responses,
+  // subprocesses, or tool output. Their instantaneous CPU and Linux process
+  // state therefore do not say whether a turn is running. Prefer the lifecycle
+  // read from the exact local session associated with this process.
+  if (isAiCliKind(kind) && aiTaskActive === true) return 'running'
 
   const negatesCompletion = /(?:尚未|还未|并未|并非|不是|未能|没有)(?:做到|达到)?全部(?:检查|测试)?通过/.test(tail)
   if (!negatesCompletion && /\b(task )?(finished|completed successfully)\b|(?:任务|工作|操作|构建|测试)(?:已完成|成功完成)|全部(?:检查|测试)?通过/.test(tail)) return 'finished'
 
   const secondsSinceActivity = activityAt > 0 ? Date.now() / 1000 - activityAt : Number.POSITIVE_INFINITY
-  if (kind === 'codex' && secondsSinceActivity < 20) return 'thinking'
+  if (isAiCliKind(kind) && secondsSinceActivity < 20) return 'thinking'
   if (processInfo.processState.startsWith('R') || processInfo.cpu >= 1) return 'running'
   if (kind === 'backend' || kind === 'worker' || kind === 'docker') return 'running'
   return 'idle'
@@ -99,6 +113,10 @@ export function suggestedPresentation(kind: AgentKind): { emoji: string; color: 
   switch (kind) {
     case 'codex':
       return { emoji: '◆', color: '#55a6ff' }
+    case 'claude':
+      return { emoji: 'C', color: '#d97757' }
+    case 'antigravity':
+      return { emoji: 'A', color: '#8b5cf6' }
     case 'backend':
       return { emoji: '⬡', color: '#a478ff' }
     case 'worker':

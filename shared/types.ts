@@ -21,6 +21,8 @@ import type { UiLanguage } from './locales'
 
 export type AgentKind =
   | 'codex'
+  | 'claude'
+  | 'antigravity'
   | 'terminal'
   | 'backend'
   | 'worker'
@@ -29,6 +31,13 @@ export type AgentKind =
   | 'docker'
   | 'tmux'
   | 'process'
+
+export const AI_CLI_KINDS = ['codex', 'claude', 'antigravity'] as const
+export type AiCliKind = typeof AI_CLI_KINDS[number]
+
+export function isAiCliKind(kind: AgentKind | null | undefined): kind is AiCliKind {
+  return kind === 'codex' || kind === 'claude' || kind === 'antigravity'
+}
 
 export type TerminalApp =
   | 'auto'
@@ -133,13 +142,16 @@ export interface ProcessInfo {
   kind: AgentKind | null
 }
 
-export interface CodexSessionSummary {
+export interface AiSessionSummary {
   createdAt: string | null
   firstPrompt: string
   latestPrompt: string
   lastCompletedResponse: string
   goal: string
 }
+
+/** @deprecated Use AiSessionSummary for provider-neutral runtime UI data. */
+export type CodexSessionSummary = AiSessionSummary
 
 export interface TmuxPaneInfo {
   session: string
@@ -165,7 +177,7 @@ export interface RuntimeAgent extends AgentConfig {
   processName: string
   processState: string
   terminalOpen: boolean
-  codexSession: CodexSessionSummary | null
+  aiSession: AiSessionSummary | null
 }
 
 export type AgentWindowPresentation = 'default' | 'centered'

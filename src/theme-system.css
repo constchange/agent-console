@@ -421,6 +421,15 @@ body {
   background: #ffffff !important;
 }
 
+.app-shell[data-theme='monochrome'] .provider-logo {
+  --provider-logo-fill: currentColor;
+  color: #000000;
+}
+
+.app-shell[data-theme='monochrome'] .sidebar .provider-logo {
+  color: #ffffff;
+}
+
 /* Main navigation */
 .app-shell .sidebar {
   border-color: var(--theme-sidebar-line);
@@ -535,6 +544,11 @@ body {
 }
 
 .app-shell .tree-agent:hover {
+  color: var(--theme-sidebar-text);
+}
+
+.app-shell .sidebar .provider-logo--openai,
+.app-shell .sidebar .provider-logo--local {
   color: var(--theme-sidebar-text);
 }
 
@@ -767,6 +781,16 @@ body {
   background: var(--theme-surface-subtle);
 }
 
+.app-shell .provider-logo--card {
+  border-color: var(--theme-line-soft);
+  background: var(--theme-surface-subtle);
+}
+
+.app-shell .provider-logo--card.provider-logo--openai,
+.app-shell .provider-logo--card.provider-logo--local {
+  color: var(--theme-text-soft);
+}
+
 .app-shell .agent-identity h3,
 .app-shell .agent-metrics strong,
 .app-shell .agent-details dd,
@@ -791,13 +815,13 @@ body {
   background: transparent;
 }
 
-.app-shell .codex-card__actions .action-button.action-button--primary {
+.app-shell .ai-card__actions .action-button.action-button--primary {
   border-color: color-mix(in srgb, var(--theme-accent) 80%, black);
   background: var(--theme-accent);
   color: var(--theme-accent-contrast);
 }
 
-.app-shell .codex-card__actions .action-button.action-button--primary:hover {
+.app-shell .ai-card__actions .action-button.action-button--primary:hover {
   border-color: var(--theme-accent);
   background: color-mix(in srgb, var(--theme-accent) 86%, var(--theme-text));
   color: var(--theme-accent-contrast);

@@ -1,25 +1,23 @@
-# Agent Console v0.5.7
+# Agent Console v0.5.10
 
 ## 简体中文
 
-- 左侧升级为“大类 → Project → Agent”三级树：三层均可拖动排序；Project 可连同全部 Agent 跨大类移动，Agent 也可跨 Project 移动。项目与 Agent 行距进一步收紧，名称采用 1.5 倍行高。
-- 发现进程支持多选并一次加入同一个 Project，同时提取中英文特征关键词。自动发现仅保留尚未管理的 Codex/AI CLI，避免普通终端和后台服务淹没列表。
-- 移除容易串到第一扇终端的截图预览，改为“聚焦”：通过所选进程自己的 TTY 写入唯一窗口身份，再将准确窗口放到当前屏幕中央并调整为宽、高各 3/5。
-- 新增 VS Code 深色、VS Code 浅色和纯黑白主题；Agent 不再单独设置图标或颜色，标记色始终继承所属 Project。
-- Codex 卡片改为固定尺寸和自适应列数，显示 Project、名称、创建时间、运行文件夹、首条/最近用户命令、最近完成回复、备注、目标、当前状态及聚焦按钮。
-- 每个 Agent 新增可编辑的“备注”和手动“目标”。Codex 当前会话存在 `/goal` 时会读取真实目标并优先显示；目标位于 Agent 名称右侧并继承 Project 颜色。
-- 修复活跃 Codex 等待模型、工具或子进程时被误判为“空闲”的问题；状态现在跟随准确 session 中的 `task_started`、`task_complete` 与 `turn_aborted` 生命周期。
-- 新建和导入的 Agent 默认加入工作区恢复。升级会保留原有大类、Project、Agent、主题、字号、tmux Session 和运行进程。
-- 本地 Core 协议升级到 v5；桌面端会安全重启自己管理的旧 Core，不覆盖状态文件，也不启动第二个写入者。
+- Agent 卡片标题和左侧目录树现在显示 provider Logo：Codex 使用 OpenAI/ChatGPT 标识，Claude 使用 Anthropic/Claude 标识，Antigravity 使用 Google Gemini 标识；普通本地进程使用中性的终端标识。卡片 Logo 为 28px，目录树 Logo 为 12px，并为 VS Code 深色、浅色和纯黑白主题分别适配颜色。
+- 修复正在运行的 Antigravity/Codex CLI 经常无法聚焦的问题。窗口识别现在优先从 stdin 获取真实交互 PTY，再检查 stdout、stderr 和内核控制 TTY；这覆盖了 Antigravity 把 stdout/stderr 重定向到日志文件的实际运行方式。已识别窗口会缓存精确窗口 ID，CLI 快速重写标题时也会重复建立唯一身份，避免偶发竞态。
+- 新增 Claude Code CLI（`claude`）与 Antigravity CLI（`agy`）支持。两者和 Codex 一样可从普通终端或 tmux 中自动发现、多选导入 Project、恢复工作区并聚焦准确窗口；Antigravity 桌面端、渲染器和 language server 不会被误当成 CLI。
+- 三类 AI CLI 现在共用固定尺寸的精简卡片，显示 Project、名称、创建时间、运行文件夹、首条/最近用户命令、最近完成回复、备注、目标、实时状态与聚焦按钮。
+- 新增 provider-aware 本机会话读取：Codex 继续读取准确 rollout 与 `/goal`；Claude 读取其 `~/.claude/projects` JSONL（并支持 `CLAUDE_CONFIG_DIR`）；Antigravity 通过当前 `agy` 进程持有的 presence lock 精确关联 conversation transcript 与生命周期状态。
+- 发现面板分别显示 Codex、Claude 与 Antigravity 数量，并用真实会话中的用户命令补充中英文关键词。自动发现只收录带交互 TTY 的 CLI 主进程，不收录无窗口的后台辅助进程。
+- Claude 或 Antigravity 没有兼容的实时 `/goal` 来源时仍可手动填写目标；Codex 的实时 `/goal` 继续优先于手动目标。所有导入 Agent 默认包含在工作区恢复中。
+- 本地 Core 协议升级到 v6，以共享 provider-neutral AI session 数据；升级保留现有大类、Project、Agent、备注、目标、主题、tmux Session 与运行进程。
 
 ## English
 
-- Replaced the sidebar with a Category → Project → Agent tree. All three levels can be reordered; Projects move across Categories with their Agents, and Agents move across Projects. Project and Agent rows are tighter with a 1.5 line height.
-- Added multi-select discovery import into one Project and Chinese/English keyword hints. Automatic discovery now lists only unmanaged Codex/AI CLI processes, keeping regular terminals and background services out of the list.
-- Replaced discovery screenshots, which could resolve to the first terminal, with direct Focus. Agent Console writes a unique identity through the selected process's own TTY, then centers and resizes the exact window to three fifths of the current display.
-- Added VS Code Dark, VS Code Light, and pure black-and-white themes. Agents no longer have separate icons or colors; their accent always inherits the Project color.
-- Reworked Codex cards into a fixed-size responsive grid showing Project, name, creation time, working folder, first/latest user command, latest completed response, note, goal, current status, and Focus.
-- Added editable Notes and manual Goals to every Agent. A live Codex `/goal` objective from the exact session takes display priority; Goals appear beside the Agent name in the Project color.
-- Fixed active Codex tasks appearing Idle while waiting for a model, tool, or subprocess. Status now follows `task_started`, `task_complete`, and `turn_aborted` from the exact session lifecycle.
-- New and imported Agents opt into workspace restore by default. Upgrades preserve Categories, Projects, Agents, themes, font size, tmux sessions, and running processes.
-- Upgraded the private local Core protocol to v5. The desktop safely restarts its managed older Core without replacing state or starting a second writer.
+- Agent card titles and sidebar tree rows now show provider logos: OpenAI/ChatGPT for Codex, Anthropic/Claude for Claude, Google Gemini for Antigravity, and a neutral terminal mark for other local processes. Card logos use a 28px treatment, tree logos use a compact 12px treatment, and VS Code Dark, VS Code Light, and Pure Monochrome each receive suitable color handling.
+- Fixed frequent focus failures for live Antigravity and Codex CLIs. Window discovery now resolves the interactive PTY from stdin first, then stdout, stderr, and the kernel controlling TTY. This covers Antigravity's real stdout/stderr log redirection. Exact window IDs are cached, and the unique identity is retried when a CLI rapidly rewrites its title.
+- Added Claude Code CLI (`claude`) and Antigravity CLI (`agy`). Like Codex, both can be discovered in direct terminals or tmux, bulk-imported into a Project, restored with the workspace, and focused through the exact terminal window. Antigravity desktop renderer and language-server processes are excluded.
+- All three AI CLIs now use the same fixed-size compact card with Project, name, creation time, working folder, first/latest user command, latest completed response, note, goal, live status, and Focus.
+- Added provider-aware local session readers: Codex keeps exact rollout and `/goal` support; Claude reads its `~/.claude/projects` JSONL data (including `CLAUDE_CONFIG_DIR`); Antigravity associates the exact conversation transcript and lifecycle through the presence lock held by the active `agy` process.
+- Discovery now shows separate Codex, Claude, and Antigravity totals and supplements Chinese/English keywords with real user commands. Only interactive CLI main processes are auto-discovered, excluding headless helpers without a terminal window.
+- Claude and Antigravity retain the editable manual Goal when no compatible live `/goal` source exists; a live Codex `/goal` still takes priority. Imported Agents remain opted into workspace restore by default.
+- Upgraded the private local Core protocol to v6 for provider-neutral AI session data. Existing Categories, Projects, Agents, notes, goals, themes, tmux sessions, and running processes are preserved.

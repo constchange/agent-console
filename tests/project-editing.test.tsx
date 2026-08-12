@@ -94,4 +94,43 @@ describe('project editing entry points', () => {
 
     expect(markup.match(/Edit Project/g)).toHaveLength(2)
   })
+
+  it('shows provider logos before Agent names in the project tree', () => {
+    const providerState: ConsoleState = {
+      ...state,
+      agents: [
+        { id: 'codex', projectId: project.id, name: 'Codex Agent', emoji: '', color: project.color, kind: 'codex', terminalTitle: '', terminalApp: 'auto', tmuxSession: '', command: '', cwd: '/tmp', note: '', goal: '', matchPattern: '', logPath: '', autoStart: true, order: 0, pid: 101, statusOverride: null },
+        { id: 'claude', projectId: project.id, name: 'Claude Agent', emoji: '', color: project.color, kind: 'claude', terminalTitle: '', terminalApp: 'auto', tmuxSession: '', command: '', cwd: '/tmp', note: '', goal: '', matchPattern: '', logPath: '', autoStart: true, order: 1, pid: 102, statusOverride: null },
+        { id: 'antigravity', projectId: project.id, name: 'Antigravity Agent', emoji: '', color: project.color, kind: 'antigravity', terminalTitle: '', terminalApp: 'auto', tmuxSession: '', command: '', cwd: '/tmp', note: '', goal: '', matchPattern: '', logPath: '', autoStart: true, order: 2, pid: 103, statusOverride: null },
+      ],
+    }
+    const markup = renderToStaticMarkup(
+      <Sidebar
+        state={providerState}
+        snapshot={snapshot}
+        selectedProjectId={project.id}
+        search=""
+        onSearch={vi.fn()}
+        onSelectProject={vi.fn()}
+        onToggleGroup={vi.fn()}
+        onToggleProject={vi.fn()}
+        onAddGroup={vi.fn()}
+        onEditGroup={vi.fn()}
+        onAddProject={vi.fn()}
+        onEditProject={vi.fn()}
+        onAddAgent={vi.fn()}
+        onEditAgent={vi.fn()}
+        onOpenAgent={vi.fn()}
+        onReorderGroup={vi.fn()}
+        onReorderProject={vi.fn()}
+        onReorderAgent={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    )
+
+    expect(markup.match(/provider-logo--tree/g)).toHaveLength(3)
+    expect(markup).toContain('aria-label="OpenAI · Codex"')
+    expect(markup).toContain('aria-label="Anthropic · Claude"')
+    expect(markup).toContain('aria-label="Google · Gemini / Antigravity"')
+  })
 })

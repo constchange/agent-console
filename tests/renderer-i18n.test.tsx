@@ -44,7 +44,7 @@ const agent: RuntimeAgent = {
   processName: '',
   processState: '',
   terminalOpen: false,
-  codexSession: null,
+  aiSession: null,
 }
 
 describe('renderer localization boundary', () => {
@@ -79,7 +79,7 @@ describe('renderer localization boundary', () => {
       pid: 321,
       runtimeSeconds: 120,
       status: 'thinking',
-      codexSession: {
+      aiSession: {
         createdAt: '2026-08-08T09:15:00.000Z',
         goal: '来自 /goal 的目标',
         firstPrompt: '第一条用户命令'.repeat(8),
@@ -110,9 +110,50 @@ describe('renderer localization boundary', () => {
     expect(markup).toContain('手动备注内容')
     expect(markup).toContain('当前运行状态')
     expect(markup).toContain('聚焦')
+    expect(markup).toContain('provider-logo--card')
+    expect(markup).toContain('data-provider="openai"')
+    expect(markup).toContain('aria-label="OpenAI · Codex"')
     expect(markup).not.toContain('CPU')
     expect(markup).not.toContain('PID')
     expect(markup).not.toContain('关闭窗口')
+  })
+
+  it('uses the same compact session card for Claude Code and Antigravity CLI', () => {
+    for (const kind of ['claude', 'antigravity'] as const) {
+      const markup = renderToStaticMarkup(
+        <I18nProvider language="en">
+          <AgentCard
+            agent={{
+              ...agent,
+              name: kind === 'claude' ? 'Claude One' : 'Antigravity One',
+              kind,
+              pid: 654,
+              status: 'running',
+              aiSession: {
+                createdAt: '2026-08-12T09:15:00.000Z',
+                goal: '',
+                firstPrompt: 'Inspect the repository',
+                latestPrompt: 'Finish the implementation',
+                lastCompletedResponse: 'The task is complete',
+              },
+            }}
+            project={project}
+            onOpen={vi.fn()}
+            onCloseTerminal={vi.fn()}
+            onEdit={vi.fn()}
+            onDelete={vi.fn()}
+          />
+        </I18nProvider>,
+      )
+      expect(markup).toContain('First command')
+      expect(markup).toContain('Finish the implementation')
+      expect(markup).toContain('Current status')
+      expect(markup).toContain('provider-logo--card')
+      expect(markup).toContain(kind === 'claude' ? 'data-provider="anthropic"' : 'data-provider="google"')
+      expect(markup).toContain(kind === 'claude' ? 'aria-label="Anthropic · Claude"' : 'aria-label="Google · Gemini / Antigravity"')
+      expect(markup).not.toContain('CPU')
+      expect(markup).not.toContain('Close window')
+    }
   })
 
   it('uses localized defaults for newly created user records', () => {
@@ -131,6 +172,8 @@ describe('renderer localization boundary', () => {
     expect(agentMarkup).toContain('value="新建 Agent"')
     expect(agentMarkup).not.toContain('>图标<')
     expect(agentMarkup).toContain('type="checkbox" checked=""')
+    expect(agentMarkup).toContain('Claude Code')
+    expect(agentMarkup).toContain('Antigravity CLI')
     expect(projectMarkup).toContain('value="新建项目"')
   })
 })

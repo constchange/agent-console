@@ -31,13 +31,13 @@ import type {
   UpdateState,
 } from '../../shared/types'
 import { installationKindLabel } from '../../shared/update-helpers'
-import { uniqueId } from '../lib/format'
+import { KIND_LABEL, uniqueId } from '../lib/format'
 import { useI18n } from '../lib/i18n'
 import { THEMES } from '../lib/themes'
 import { Modal } from './Modal'
 import { RemoteControlSettings } from './RemoteControlSettings'
 
-const KINDS: AgentKind[] = ['codex', 'backend', 'worker', 'python', 'node', 'docker', 'tmux', 'terminal', 'process']
+const KINDS: AgentKind[] = ['codex', 'claude', 'antigravity', 'backend', 'worker', 'python', 'node', 'docker', 'tmux', 'terminal', 'process']
 const TERMINALS: TerminalApp[] = ['auto', 'ghostty', 'gnome-terminal', 'kitty', 'konsole', 'xfce4-terminal', 'x-terminal-emulator']
 const STATUSES: AgentStatus[] = ['thinking', 'running', 'waiting', 'idle', 'finished', 'error', 'stopped', 'offline']
 
@@ -199,8 +199,8 @@ export function AgentEditor({ projects, initial, existing, onSave, onDelete, onC
               const project = projects.find((candidate) => candidate.id === event.target.value)
               setDraft((current) => ({ ...current, projectId: event.target.value, emoji: '', color: project?.color ?? current.color }))
             }}>{projects.map((project) => <option key={project.id} value={project.id}>{project.emoji} {project.name}</option>)}</select></label>
-            <label><span>{t('Type')}</span><select value={draft.kind} onChange={(event) => update('kind', event.target.value as AgentKind)}>{KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}</select></label>
-            <label className="field-span-2"><span>{t('Goal')}</span><textarea rows={2} maxLength={4000} value={draft.goal} onChange={(event) => update('goal', event.target.value)} /><small>{t('Used when this Codex session has no /goal objective. A live /goal objective takes priority automatically.')}</small></label>
+            <label><span>{t('Type')}</span><select value={draft.kind} onChange={(event) => update('kind', event.target.value as AgentKind)}>{KINDS.map((kind) => <option key={kind} value={kind}>{t(KIND_LABEL[kind])}</option>)}</select></label>
+            <label className="field-span-2"><span>{t('Goal')}</span><textarea rows={2} maxLength={4000} value={draft.goal} onChange={(event) => update('goal', event.target.value)} /><small>{t('Used as the Agent goal. A live Codex /goal objective takes priority automatically.')}</small></label>
             <label className="field-span-2"><span>{t('Note')}</span><textarea rows={2} maxLength={4000} value={draft.note} onChange={(event) => update('note', event.target.value)} /><small>{t('A manual note shown on this Agent card.')}</small></label>
           </div>
         </section>
@@ -212,7 +212,7 @@ export function AgentEditor({ projects, initial, existing, onSave, onDelete, onC
             <label><span>{t('tmux session')}</span><input value={draft.tmuxSession} placeholder="product-roadmap" onChange={(event) => update('tmuxSession', event.target.value)} /><small>{t('Leave empty if this process does not use tmux.')}</small></label>
             <label><span>{t('Terminal app')}</span><select value={draft.terminalApp} onChange={(event) => update('terminalApp', event.target.value as TerminalApp)}>{TERMINALS.map((terminal) => <option key={terminal} value={terminal}>{terminal}</option>)}</select></label>
             <label className="field-span-2"><span>{t('Terminal title')}</span><input value={draft.terminalTitle} onChange={(event) => update('terminalTitle', event.target.value)} /></label>
-            <label className="field-span-2"><span>{t('Launch command')}</span><textarea rows={2} value={draft.command} placeholder="codex" onChange={(event) => update('command', event.target.value)} /><small>{t('Used only when Agent Console needs to start a new session. Leave empty for an already-running imported process.')}</small></label>
+            <label className="field-span-2"><span>{t('Launch command')}</span><textarea rows={2} value={draft.command} placeholder={draft.kind === 'claude' ? 'claude' : draft.kind === 'antigravity' ? 'agy' : 'codex'} onChange={(event) => update('command', event.target.value)} /><small>{t('Used only when Agent Console needs to start a new session. Leave empty for an already-running imported process.')}</small></label>
           </div>
         </section>
 

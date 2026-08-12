@@ -43,7 +43,7 @@ function agent(overrides: Partial<RuntimeAgent> = {}): RuntimeAgent {
     processName: 'codex',
     processState: 'S',
     terminalOpen: true,
-    codexSession: null,
+    aiSession: null,
     ...overrides,
   }
 }

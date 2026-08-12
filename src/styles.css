@@ -535,13 +535,51 @@ button:disabled {
   box-shadow: 0 0 0 2px #0c1118;
 }
 
-.tree-agent__emoji {
-  width: 18px;
-  flex: 0 0 18px;
-  overflow: hidden;
-  font-size: 10px;
-  font-weight: 800;
-  text-align: center;
+.provider-logo {
+  --provider-logo-fill: currentColor;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  color: #dce3ec;
+  line-height: 0;
+}
+
+.provider-logo__mark {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--provider-logo-fill);
+  -webkit-mask: var(--provider-logo-mask) center / contain no-repeat;
+  mask: var(--provider-logo-mask) center / contain no-repeat;
+}
+
+.provider-logo--anthropic {
+  --provider-logo-fill: #d97757;
+}
+
+.provider-logo--google {
+  --provider-logo-fill: linear-gradient(135deg, #4285f4 8%, #817df4 43%, #ca67d4 70%, #ea4335 96%);
+}
+
+.provider-logo--local {
+  color: #8793a4;
+}
+
+.provider-logo--tree {
+  width: 12px;
+  height: 12px;
+  flex-basis: 12px;
+  margin: 0 3px 0 1px;
+}
+
+.provider-logo--card {
+  width: 28px;
+  height: 28px;
+  flex-basis: 28px;
+  padding: 4px;
+  border: 1px solid #26303d;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .025);
 }
 
 .tree-agent > button:not(.tree-action) {
@@ -1184,7 +1222,7 @@ button:disabled {
   display: grid;
   min-height: 61px;
   padding: 10px 14px 9px;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid #19222e;
   gap: 14px;
 }
@@ -1353,11 +1391,11 @@ button:disabled {
   flex: 0 0 40px;
 }
 
-.codex-card__delete:hover {
+.ai-card__delete:hover {
   color: var(--red);
 }
 
-.codex-card__meta {
+.ai-card__meta {
   display: grid;
   min-height: 54px;
   margin: 0;
@@ -1367,14 +1405,14 @@ button:disabled {
   gap: 10px;
 }
 
-.codex-card__meta > div {
+.ai-card__meta > div {
   min-width: 0;
 }
 
-.codex-card__meta dt,
-.codex-card__summary > span,
-.codex-card__note > span,
-.codex-card__status > span {
+.ai-card__meta dt,
+.ai-card__summary > span,
+.ai-card__note > span,
+.ai-card__status > span {
   margin-bottom: 4px;
   color: var(--text-3);
   font-size: 7px;
@@ -1383,7 +1421,7 @@ button:disabled {
   text-transform: uppercase;
 }
 
-.codex-card__meta dd {
+.ai-card__meta dd {
   margin: 0;
   overflow: hidden;
   color: var(--text-2);
@@ -1394,7 +1432,7 @@ button:disabled {
   white-space: nowrap;
 }
 
-.codex-card__summaries {
+.ai-card__summaries {
   display: grid;
   min-height: 0;
   flex: 1;
@@ -1403,7 +1441,7 @@ button:disabled {
   gap: 7px;
 }
 
-.codex-card__summary {
+.ai-card__summary {
   min-height: 0;
   padding: 7px 9px;
   overflow: hidden;
@@ -1412,7 +1450,7 @@ button:disabled {
   background: var(--panel-raised);
 }
 
-.codex-card__summary p {
+.ai-card__summary p {
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
@@ -1425,13 +1463,13 @@ button:disabled {
   -webkit-line-clamp: 3;
 }
 
-.codex-card__summary p.is-empty {
+.ai-card__summary p.is-empty {
   color: var(--text-3);
   font-family: inherit;
   font-style: italic;
 }
 
-.codex-card__note {
+.ai-card__note {
   min-height: 43px;
   flex: 0 0 43px;
   padding: 7px 12px;
@@ -1439,11 +1477,11 @@ button:disabled {
   border-top: 1px solid var(--line-soft);
 }
 
-.codex-card__note > span {
+.ai-card__note > span {
   display: block;
 }
 
-.codex-card__note p {
+.ai-card__note p {
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
@@ -1455,12 +1493,12 @@ button:disabled {
   -webkit-line-clamp: 2;
 }
 
-.codex-card__note p.is-empty {
+.ai-card__note p.is-empty {
   color: var(--text-3);
   font-style: italic;
 }
 
-.codex-card__status {
+.ai-card__status {
   display: flex;
   min-height: 36px;
   align-items: center;
@@ -1469,20 +1507,20 @@ button:disabled {
   border-top: 1px solid var(--line-soft);
 }
 
-.codex-card__status > span {
+.ai-card__status > span {
   margin: 0;
 }
 
-.codex-card__actions {
+.ai-card__actions {
   justify-content: flex-end;
 }
 
-.codex-card__actions .action-button {
+.ai-card__actions .action-button {
   min-width: 82px;
   justify-content: center;
 }
 
-.codex-card__actions .action-button:last-child {
+.ai-card__actions .action-button:last-child {
   margin-left: auto;
 }
 
@@ -1681,7 +1719,7 @@ button:disabled {
 
 .drawer-summary > div:last-child { border-right: 0; }
 .drawer-summary strong { font-size: 16px; font-weight: 620; }
-.drawer-summary span { margin-top: 3px; color: #5f6b7b; font-size: 7px; letter-spacing: .1em; }
+.drawer-summary span { margin-top: 3px; color: #5f6b7b; font-size: 6.5px; letter-spacing: .06em; }
 
 .drawer-search {
   display: flex;

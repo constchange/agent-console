@@ -118,6 +118,18 @@ describe('state sanitization', () => {
     expect(state.agents[0].note).toMatch(/^note-/)
     expect(state.agents[0].goal).toMatch(/^goal-/)
   })
+
+  it('preserves Claude Code and Antigravity CLI Agent kinds during upgrades', () => {
+    const state = sanitizeState({
+      projects: [{ id: 'project', name: 'Project' }],
+      agents: [
+        { id: 'claude', projectId: 'project', name: 'Claude', kind: 'claude' },
+        { id: 'antigravity', projectId: 'project', name: 'Antigravity', kind: 'antigravity' },
+      ],
+      settings: {},
+    })
+    expect(state.agents.map((agent) => agent.kind)).toEqual(['claude', 'antigravity'])
+  })
 })
 
 describe('StateStore persistence', () => {

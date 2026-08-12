@@ -44,7 +44,7 @@ function runtimeAgent(status: AgentStatus = 'running'): RuntimeAgent {
     processName: 'codex',
     processState: 'S+',
     terminalOpen: true,
-    codexSession: null,
+    aiSession: null,
   }
 }
 

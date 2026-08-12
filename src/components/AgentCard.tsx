@@ -1,7 +1,8 @@
 import { ExternalLink, Pencil, Square, SquareTerminal, X } from 'lucide-react'
-import type { Project, RuntimeAgent } from '../../shared/types'
+import { isAiCliKind, type Project, type RuntimeAgent } from '../../shared/types'
 import { formatDuration, formatPercent, KIND_LABEL, shortPath, timeLabel } from '../lib/format'
 import { useI18n } from '../lib/i18n'
+import { ProviderLogo } from './ProviderLogo'
 import { StatusBadge } from './StatusBadge'
 
 interface AgentCardProps {
@@ -22,7 +23,7 @@ function lastCharacters(value: string, count: number): string {
 }
 
 function createdAt(agent: RuntimeAgent): string | null {
-  if (agent.codexSession?.createdAt) return agent.codexSession.createdAt
+  if (agent.aiSession?.createdAt) return agent.aiSession.createdAt
   if (!agent.pid || agent.runtimeSeconds <= 0) return null
   const captured = Date.parse(agent.lastUpdated)
   return Number.isFinite(captured)
@@ -34,8 +35,8 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
   const i18n = useI18n()
   const { t } = i18n
 
-  if (agent.kind === 'codex') {
-    const session = agent.codexSession
+  if (isAiCliKind(agent.kind)) {
+    const session = agent.aiSession
     const effectiveGoal = session?.goal.trim() || agent.goal.trim()
     const creationTime = createdAt(agent)
     const summaries = [
@@ -45,10 +46,11 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
     ]
 
     return (
-      <article className={`agent-card agent-card--codex agent-card--${agent.status}`}>
+      <article className={`agent-card agent-card--ai agent-card--${agent.status}`}>
         <div className="agent-card__accent" style={{ background: project.color }} />
         <header className="agent-card__header">
           <div className="agent-identity">
+            <ProviderLogo kind={agent.kind} />
             <div>
               <div className="agent-project-name" style={{ color: project.color }}>{project.name}</div>
               <div className="agent-title-row">
@@ -61,13 +63,13 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
             <button className="icon-button icon-button--small" onClick={onEdit} title={t('Edit Agent')} aria-label={t('Edit Agent')}>
               <Pencil size={14} />
             </button>
-            <button className="icon-button icon-button--small codex-card__delete" onClick={onDelete} title={t('Delete Agent')} aria-label={t('Delete Agent')}>
+            <button className="icon-button icon-button--small ai-card__delete" onClick={onDelete} title={t('Delete Agent')} aria-label={t('Delete Agent')}>
               <X size={15} />
             </button>
           </div>
         </header>
 
-        <dl className="codex-card__meta">
+        <dl className="ai-card__meta">
           <div>
             <dt>{t('Created')}</dt>
             <dd>{creationTime ? i18n.formatDateTime(creationTime) : '—'}</dd>
@@ -78,26 +80,26 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
           </div>
         </dl>
 
-        <div className="codex-card__summaries">
+        <div className="ai-card__summaries">
           {summaries.map((summary) => (
-            <section className="codex-card__summary" key={summary.label}>
+            <section className="ai-card__summary" key={summary.label}>
               <span>{summary.label}</span>
               <p className={summary.value ? '' : 'is-empty'}>{summary.value || summary.empty}</p>
             </section>
           ))}
         </div>
 
-        <section className="codex-card__note">
+        <section className="ai-card__note">
           <span>{t('Note')}</span>
           <p className={agent.note ? '' : 'is-empty'} title={agent.note}>{agent.note || t('No note')}</p>
         </section>
 
-        <div className="codex-card__status">
+        <div className="ai-card__status">
           <span>{t('Current status')}</span>
           <StatusBadge status={agent.status} />
         </div>
 
-        <div className="agent-card__actions codex-card__actions">
+        <div className="agent-card__actions ai-card__actions">
           <button className="action-button action-button--primary" onClick={onOpen}>
             <ExternalLink size={14} /> {t('Focus')}
           </button>
@@ -113,13 +115,14 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
       <div className="agent-card__accent" style={{ background: project.color }} />
       <header className="agent-card__header">
         <div className="agent-identity">
-            <div>
-              <div className="agent-project-name" style={{ color: project.color }}>{project.name}</div>
-              <div className="agent-title-row">
-                <h3>{agent.name}</h3>
-                {effectiveGoal && <span className="agent-title-goal" style={{ color: project.color }} title={effectiveGoal}>{effectiveGoal}</span>}
-              </div>
+          <ProviderLogo kind={agent.kind} />
+          <div>
+            <div className="agent-project-name" style={{ color: project.color }}>{project.name}</div>
+            <div className="agent-title-row">
+              <h3>{agent.name}</h3>
+              {effectiveGoal && <span className="agent-title-goal" style={{ color: project.color }} title={effectiveGoal}>{effectiveGoal}</span>}
             </div>
+          </div>
         </div>
         <div className="agent-card__header-actions">
           <StatusBadge status={agent.status} />
