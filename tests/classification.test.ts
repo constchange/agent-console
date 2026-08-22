@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ProcessInfo } from '../shared/types'
+import type { ProcessInfo, RuntimeAgent } from '../shared/types'
 import { classifyProcess, inferStatus } from '../core/services/classification'
 import { buildDiscovered, extractProcessKeywords, parsePsOutput, parseTmuxOutput } from '../core/services/process-monitor'
 
@@ -24,6 +24,8 @@ describe('process classification', () => {
     expect(classifyProcess('claude', 'claude --resume 019fe14c-e23f-7000-8000-000000000001')).toBe('claude')
     expect(classifyProcess('claude.exe', '/opt/@anthropic-ai/claude-code/cli.js')).toBe('claude')
     expect(classifyProcess('agy', 'agy --continue')).toBe('antigravity')
+    expect(classifyProcess('gemini', 'gemini --resume latest')).toBe('antigravity')
+    expect(classifyProcess('node', '/usr/lib/node_modules/@google/gemini-cli/dist/index.js')).toBe('antigravity')
     expect(classifyProcess('antigravity', 'antigravity --type=renderer')).toBeNull()
     expect(classifyProcess('language_server', 'language_server --override_ide_name antigravity')).toBeNull()
     expect(classifyProcess('node', 'node /repo/node_modules/vite/bin/vite.js')).toBe('backend')
@@ -130,6 +132,37 @@ describe('system output parsers', () => {
       expect.objectContaining({ kind: 'claude', tmuxSession: 'review', pid: 5500 }),
       expect.objectContaining({ kind: 'antigravity', tmuxSession: 'build', pid: 6600 }),
     ]))
+  })
+
+  it('keeps an exec-launched AI CLI pane root instead of mistaking its helper child for the Agent', () => {
+    const codex = processInfo({
+      pid: 3200, ppid: 3000, command: 'codex', args: 'codex resume --all', kind: 'codex', tty: 'pts/4',
+    })
+    const helper = processInfo({
+      pid: 3300, ppid: 3200, command: 'MainThread', args: 'node ./mcp/server.cjs --stdio', kind: 'process', tty: 'pts/4',
+    })
+    const panes = parseTmuxOutput(
+      'review\tmain\t%1\t3200\tcodex\t/home/user/review\t1\t0\t1720000000',
+    )
+
+    expect(buildDiscovered([codex, helper], panes, [])).toEqual([
+      expect.objectContaining({ kind: 'codex', tmuxSession: 'review', pid: 3200 }),
+    ])
+  })
+
+  it('deduplicates linked tmux session aliases by pane identity', () => {
+    const codex = processInfo({ pid: 3300, ppid: 3200, command: 'codex', args: 'codex', kind: 'codex' })
+    const panes = parseTmuxOutput([
+      'codex\tmain\t%1\t3200\tcodex\t/home/user/book\t1\t0\t1720000000',
+      'codex-36\tmain\t%1\t3200\tcodex\t/home/user/book\t1\t0\t1720000000',
+    ].join('\n'))
+
+    const unconfigured = buildDiscovered([codex], panes, [])
+    expect(unconfigured).toHaveLength(1)
+    expect(unconfigured[0]).toMatchObject({ tmuxSession: 'codex', pid: 3300 })
+
+    const configured = [{ tmuxSession: 'codex', pid: 3300 } as RuntimeAgent]
+    expect(buildDiscovered([codex], panes, configured)).toEqual([])
   })
 
   it('discovers direct Codex, Claude, and Antigravity CLI processes only', () => {

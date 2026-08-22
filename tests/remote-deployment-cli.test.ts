@@ -57,9 +57,9 @@ afterEach(() => {
 describe('Remote deployment CLI', () => {
   it('packages a discoverable deb command with bounded install/remove hooks', () => {
     const packageJson = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-    expect(packageJson.version).toBe('0.5.10')
+    expect(packageJson.version).toBe('0.6.13')
     expect(packageJson.build.deb).toMatchObject({
-      depends: expect.arrayContaining(['wmctrl', 'libgtk-3-0', 'libnss3', 'xdg-utils', 'libsecret-1-0']),
+      depends: expect.arrayContaining(['autossh', 'wmctrl', 'xdotool', 'libgtk-3-0', 'libnss3', 'xdg-utils', 'libsecret-1-0']),
       afterInstall: 'resources/remote/deb/after-install.tpl',
       afterRemove: 'resources/remote/deb/after-remove.tpl',
     })
@@ -156,13 +156,17 @@ describe('Remote deployment CLI', () => {
     const gateway = readFileSync(path.join(systemdDirectory, 'agent-console-gateway.service'), 'utf8')
     const tunnel = readFileSync(path.join(systemdDirectory, 'agent-console-tunnel.service'), 'utf8')
     expect(gateway).toContain('--disable-gpu --ozone-platform=headless --remote-gateway')
-    expect(gateway).toContain(`--remote-gateway-socket=${gatewaySocket.replaceAll(' ', '\\x20')}`)
-    expect(gateway).toContain(`InaccessiblePaths=${desktopSocket.replaceAll(' ', '\\x20')}`)
+    expect(gateway).toContain(`--remote-gateway-socket=${gatewaySocket}`)
+    expect(gateway).toContain(`BindReadOnlyPaths="${path.dirname(gatewaySocket)}"`)
+    expect(gateway).toContain(`InaccessiblePaths=-"${desktopSocket}"`)
+    expect(gateway).toContain('RuntimeDirectory=agent-console/gateway agent-console-gateway')
     expect(gateway).toContain('IPAddressDeny=any')
     expect(tunnel).not.toContain('IPAddressDeny=any')
-    expect(tunnel).toContain(`BindReadOnlyPaths=${installedEnvironment.replaceAll(' ', '\\x20')}`)
-    expect(tunnel).toContain(`BindReadOnlyPaths=${`${item.directory}/ssh/id_ed25519.pub`.replaceAll(' ', '\\x20')}`)
-    expect(tunnel).toContain(`BindReadOnlyPaths=${dataDirectory.replaceAll(' ', '\\x20')}`)
+    expect(tunnel).toContain(`BindReadOnlyPaths="${installedEnvironment}"`)
+    expect(tunnel).toContain(`BindReadOnlyPaths="${item.directory}/ssh/id_ed25519.pub"`)
+    expect(tunnel).toContain(`BindReadOnlyPaths="${dataDirectory}"`)
+    expect(gateway).not.toContain('\\x20')
+    expect(tunnel).not.toContain('\\x20')
     expect(statSync(installedEnvironment).mode & 0o777).toBe(0o600)
     expect(statSync(path.join(dataDirectory, 'bin', 'agent-console-remote-service')).mode & 0o777).toBe(0o700)
   })

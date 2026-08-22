@@ -59,6 +59,7 @@ const api: AgentConsoleApi = {
   remoteEnable: () => ipcRenderer.invoke('remote-settings:enable'),
   remoteDisable: () => ipcRenderer.invoke('remote-settings:disable'),
   remoteBeginPairing: () => ipcRenderer.invoke('remote-settings:pairing-begin'),
+  remoteCopyPairingContent: (pairingId: string) => ipcRenderer.invoke('remote-settings:pairing-copy-content', pairingId),
   remoteCancelPairing: (pairingId: string) => ipcRenderer.invoke('remote-settings:pairing-cancel', pairingId),
   remoteDecidePairing: (input: RemotePairingDecisionInput) => ipcRenderer.invoke('remote-settings:pairing-decide', input),
   remoteRevokeDevice: (deviceId: string) => ipcRenderer.invoke('remote-settings:device-revoke', deviceId),

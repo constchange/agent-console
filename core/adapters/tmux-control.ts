@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { ActionResult } from '../../shared/types'
+import type { ActionResult, AgentKind } from '../../shared/types'
 
 const execFileAsync = promisify(execFile)
 const ANSI_PATTERN = /[\u001b\u009b][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g
@@ -68,9 +68,12 @@ function validateSession(session: string): string {
   return value
 }
 
-function isCodexCommand(value: string): boolean {
+function aiCommandKind(value: string): Extract<AgentKind, 'codex' | 'claude' | 'antigravity'> | null {
   const command = path.basename(value.trim()).toLowerCase()
-  return command === 'codex' || command === 'codex.exe' || /^codex[-_][a-z0-9._-]+$/.test(command)
+  if (command === 'codex' || command === 'codex.exe' || /^codex[-_][a-z0-9._-]+$/.test(command)) return 'codex'
+  if (command === 'claude' || command === 'claude.exe' || /^claude[-_][a-z0-9._-]+$/.test(command)) return 'claude'
+  if (command === 'agy' || command === 'antigravity-cli') return 'antigravity'
+  return null
 }
 
 function parseStartTime(stat: string): string {
@@ -116,8 +119,14 @@ export class TmuxControlAdapter {
 
   async inspect(sessionValue: string): Promise<TmuxProcessIdentity> {
     const session = validateSession(sessionValue)
+    // A bare target such as "codex" may be resolved by tmux as a prefix,
+    // window name, or session-group name (for example to "codex3"). The
+    // leading '=' forces an exact session-name match, while the trailing ':'
+    // selects that session's current window. This also prevents a linked
+    // session alias from silently cross-binding to another configured Agent.
+    const sessionTarget = `=${session}:`
     const format = ['#{pane_id}', '#{pane_pid}', '#{pane_current_command}', '#{pane_dead}'].join('\t')
-    const { stdout } = await this.runner.exec('tmux', ['list-panes', '-t', session, '-F', format], {
+    const { stdout } = await this.runner.exec('tmux', ['list-panes', '-t', sessionTarget, '-F', format], {
       timeout: 2_500,
       maxBuffer: 100_000,
     })
@@ -130,8 +139,9 @@ export class TmuxControlAdapter {
     if (!/^%\d+$/.test(paneId ?? '') || !Number.isInteger(panePid) || panePid <= 1 || dead === '1') {
       throw new Error('The configured tmux pane is not safely actionable.')
     }
-    if (!isCodexCommand(currentCommand ?? '')) {
-      throw new Error('The tmux pane is no longer running Codex; remote input was refused.')
+    const paneKind = aiCommandKind(currentCommand ?? '')
+    if (!paneKind) {
+      throw new Error('The tmux pane is no longer running a supported AI CLI; remote input was refused.')
     }
 
     const foreground = await this.runner.exec('ps', ['-o', 'tpgid=', '-p', String(panePid)], {
@@ -140,15 +150,15 @@ export class TmuxControlAdapter {
     })
     const foregroundPid = Number(foreground.stdout.trim())
     if (!Number.isInteger(foregroundPid) || foregroundPid <= 1) {
-      throw new Error('The foreground Codex process could not be identified.')
+      throw new Error('The foreground AI CLI process could not be identified.')
     }
     const processName = await this.runner.exec('ps', ['-o', 'comm=', '-p', String(foregroundPid)], {
       timeout: 1_500,
       maxBuffer: 20_000,
     })
     const command = path.basename(processName.stdout.trim())
-    if (!isCodexCommand(command)) {
-      throw new Error('The tmux foreground process is not Codex; remote input was refused.')
+    if (aiCommandKind(command) !== paneKind) {
+      throw new Error('The tmux foreground process is not the expected AI CLI; remote input was refused.')
     }
     const stat = await this.runner.readFile(`/proc/${foregroundPid}/stat`)
     return {
@@ -170,14 +180,14 @@ export class TmuxControlAdapter {
     const text = safeMessage(value)
     const actual = await this.inspect(session)
     if (!sameIdentity(actual, expectedIdentity)) {
-      throw new Error('The Codex process changed after this task was observed; remote input was refused.')
+      throw new Error('The AI CLI process changed after this task was observed; remote input was refused.')
     }
     const name = bufferName(requestId)
     await this.runner.writeStdin('tmux', ['load-buffer', '-b', name, '-'], text, { timeout: 2_500 })
     try {
       const rechecked = await this.inspect(session)
       if (!sameIdentity(rechecked, expectedIdentity)) {
-        throw new Error('The Codex process changed before the message could be delivered.')
+        throw new Error('The AI CLI process changed before the message could be delivered.')
       }
       // Keep paste + submit in one tmux invocation. A second invocation would
       // create a larger race window in which the pane could return to a shell
@@ -185,11 +195,19 @@ export class TmuxControlAdapter {
       // Every interpolated token below is validated before it reaches tmux's
       // command parser; no shell is involved.
       await this.runner.exec('tmux', [
-        'paste-buffer', '-b', name, '-t', actual.paneId, '-d',
+        // Let an AI TUI that requested bracketed paste receive the message as
+        // one atomic paste event before Enter. Without -p, fast UTF-8 input and
+        // the immediately following Enter may be processed as an unfinished
+        // series of ordinary key events by full-screen terminal UIs.
+        'paste-buffer', '-p', '-b', name, '-t', actual.paneId, '-d',
         ';',
         'send-keys', '-t', actual.paneId, 'Enter',
       ], { timeout: 2_500 })
-      return { ok: true, action: 'message-delivered', message: 'The message was delivered to the verified Codex pane.' }
+      const delivered = await this.inspect(session)
+      if (!sameIdentity(delivered, expectedIdentity)) {
+        throw new Error('The AI CLI process changed while the message was submitted.')
+      }
+      return { ok: true, action: 'message-delivered', message: 'The message was delivered to the verified AI CLI pane.' }
     } finally {
       await this.runner.exec('tmux', ['delete-buffer', '-b', name], { timeout: 1_500 }).catch(() => undefined)
     }
@@ -198,21 +216,38 @@ export class TmuxControlAdapter {
   async interrupt(session: string, expectedIdentity: TmuxProcessIdentity): Promise<ActionResult> {
     const actual = await this.inspect(session)
     if (!sameIdentity(actual, expectedIdentity)) {
-      throw new Error('The Codex process changed after this task was observed; interrupt was refused.')
+      throw new Error('The AI CLI process changed after this task was observed; interrupt was refused.')
     }
     await this.runner.exec('tmux', ['send-keys', '-t', actual.paneId, 'C-c'], { timeout: 1_500 })
-    return { ok: true, action: 'interrupted', message: 'Interrupt was sent to the verified Codex pane.' }
+    return { ok: true, action: 'interrupted', message: 'Interrupt was sent to the verified AI CLI pane.' }
+  }
+
+  async toggleHistory(session: string, expectedIdentity: TmuxProcessIdentity): Promise<ActionResult> {
+    const actual = await this.inspect(session)
+    if (!sameIdentity(actual, expectedIdentity)) {
+      throw new Error('The AI CLI process changed after this task was observed; history toggle was refused.')
+    }
+    await this.runner.exec('tmux', ['send-keys', '-t', actual.paneId, 'C-t'], { timeout: 1_500 })
+    const rechecked = await this.inspect(session)
+    if (!sameIdentity(rechecked, expectedIdentity)) {
+      throw new Error('The AI CLI process changed while history was toggled.')
+    }
+    return { ok: true, action: 'history-toggled', message: 'Ctrl+T was sent to the verified AI CLI pane.' }
   }
 
   async captureSafeOutput(session: string, expectedIdentity: TmuxProcessIdentity): Promise<string> {
     const actual = await this.inspect(session)
     if (!sameIdentity(actual, expectedIdentity)) {
-      throw new Error('The Codex process changed after this task was observed; output was refused.')
+      throw new Error('The AI CLI process changed after this task was observed; output was refused.')
     }
     const { stdout } = await this.runner.exec('tmux', ['capture-pane', '-p', '-t', actual.paneId, '-S', '-80'], {
       timeout: 2_000,
       maxBuffer: 200_000,
     })
+    const rechecked = await this.inspect(session)
+    if (!sameIdentity(rechecked, expectedIdentity)) {
+      throw new Error('The AI CLI process changed while output was captured; the terminal frame was refused.')
+    }
     return stdout
       .replace(ANSI_PATTERN, '')
       .replace(/\r/g, '')

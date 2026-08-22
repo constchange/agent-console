@@ -18,6 +18,7 @@
 | Background continuity | A user-level Core stays active after the desktop window closes; `KillMode=process` avoids sending termination to tmux/Agent children when Core stops |
 | Local IPC | Protocol-v6 JSON-RPC over separate desktop/Gateway `0600` Unix sockets in `0700` directories; channel-bound allowlists and package verification assert zero Core TCP listeners |
 | Mobile Remote settings | Honest unconfigured/secure-storage states, account verification, enable/disable, pairing SAS, device revocation, per-Agent capabilities, workstation rename, and Doctor checks; workstation removal remains fail-closed |
+| Android client | Pixel 6 portrait-first API 37 app with Category → Project → Agent navigation, desktop-equivalent cards, signed pairing, measured-layout bottom following, provider-aware byte-paged transcript history, and bounded live/input access for verified AI CLIs |
 | Remote deployment | Private `remote.env`, localhost-only Gateway, autossh reverse tunnel, restricted VPS key/account, Caddy/Nginx 443 templates, install/render/doctor/uninstall CLI |
 | Remote packaging | Exact extraResources allowlist, deb `agent-console-remote` PATH command, AppImage Settings/bootstrap route, systemd/package acceptance, and no configured env/key material |
 | Security | Sandboxed renderer, context isolation, narrow contextBridge/RPC allowlists, navigation blocked, private umask |
@@ -29,8 +30,8 @@
 
 - A generic external process does not expose its stdout to another application. Accurate last output therefore comes from tmux capture or an optional log file.
 - When multiple plain Claude CLI processes run in the same cwd without an open transcript or explicit session ID, Agent Console leaves their session summaries empty instead of guessing across conversations; process discovery, status fallback, import, restore, and exact window Focus remain available.
-- Reliable external window focus and close on Linux requires `wmctrl` or `xdotool`; the deb installs `wmctrl` automatically, while source/AppImage runs rely on a system-provided helper.
+- Reliable external window focus/close and verified non-tmux X11 input require `wmctrl` and `xdotool`; the deb installs both automatically, while source/AppImage runs rely on system-provided helpers.
 - Existing manually configured non-AI Agents remain monitorable, but automatic discovery deliberately stays AI CLI-only.
 - Windows process discovery and terminal adapters are a later cross-platform milestone; the current scanner is Linux-first.
 - Mobile Remote is deliberately disabled until an administrator supplies a real Supabase project and VPS deployment; no production endpoint, service-role key, VPS host, or SSH key ships in the repository.
-- The separately distributed phone client, push-notification delivery, production Supabase migrations, DNS, certificates, firewall policy, and VPS operations still require environment-specific deployment and acceptance.
+- Push-notification delivery, applying the production Supabase migration, DNS, certificates, firewall policy, and VPS operations still require environment-specific deployment and acceptance.

@@ -53,6 +53,7 @@ describe('Codex session inspection', () => {
     const inspector = new CodexSessionInspector({ procRoot, sessionRoots: [sessionRoot], goalDatabasePath })
     await expect(inspector.inspect(812)).resolves.toEqual({
       createdAt: '2026-08-08T09:15:00.000Z',
+      workingDirectory: '/workspace/project',
       firstPrompt: Array.from(firstPrompt).slice(0, 50).join(''),
       latestPrompt: Array.from(latestPrompt).slice(0, 50).join(''),
       lastCompletedResponse: Array.from(completed).slice(-50).join(''),
@@ -74,6 +75,7 @@ describe('Codex session inspection', () => {
     await expect(inspector.inspectRuntime(812)).resolves.toEqual({
       summary: {
         createdAt: '2026-08-08T09:15:00.000Z',
+        workingDirectory: '/workspace/project',
         firstPrompt: Array.from(firstPrompt).slice(0, 50).join(''),
         latestPrompt: appendedPrompt,
         lastCompletedResponse: appendedResponse,
@@ -113,5 +115,39 @@ describe('Codex session inspection', () => {
 
     const inspector = new CodexSessionInspector({ procRoot, sessionRoots: [sessionRoot] })
     await expect(inspector.inspect(812)).resolves.toBeNull()
+  })
+
+  it('resolves an exact resume UUID without an open descriptor and prefers the root rollout over subagents', async () => {
+    const { procRoot, sessionRoot, descriptors } = await fixture()
+    const rootId = '019fe14c-e23f-7000-8000-000000000201'
+    const childId = '019fe14c-e23f-7000-8000-000000000202'
+    const nested = path.join(sessionRoot, '2026', '08', '18')
+    await mkdir(nested, { recursive: true })
+    const rootPath = path.join(nested, `rollout-${rootId}.jsonl`)
+    const childPath = path.join(nested, `rollout-${childId}.jsonl`)
+    await writeFile(rootPath, [
+      line('session_meta', { id: rootId, thread_source: 'user', cwd: '/workspace/root' }),
+      line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', input_text: 'Root prompt' }] }),
+    ].join('\n'))
+    await writeFile(childPath, [
+      line('session_meta', { id: childId, thread_source: 'subagent', agent_path: '/root/helper', cwd: '/workspace/root' }),
+      line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', input_text: 'Subagent prompt' }] }),
+    ].join('\n'))
+    await symlink(rootPath, path.join(descriptors, '21'))
+    await symlink(childPath, path.join(descriptors, '22'))
+    await appendFile(childPath, '\n')
+
+    const inspector = new CodexSessionInspector({
+      procRoot,
+      sessionRoots: [sessionRoot],
+      stateDatabasePath: path.join(sessionRoot, 'missing.sqlite'),
+    })
+    await expect(inspector.inspectRuntime({ pid: 812, args: 'codex resume --all' }))
+      .resolves.toMatchObject({ threadId: rootId, summary: { firstPrompt: 'Root prompt' } })
+
+    await rm(path.join(descriptors, '21'))
+    await rm(path.join(descriptors, '22'))
+    await expect(inspector.inspectRuntime({ pid: 812, args: `codex resume ${rootId}` }))
+      .resolves.toMatchObject({ threadId: rootId, summary: { firstPrompt: 'Root prompt' } })
   })
 })

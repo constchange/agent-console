@@ -4,6 +4,7 @@ import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -522,6 +523,11 @@ function registerIpc(): void {
   ipcMain.handle('remote-settings:enable', remoteIpc(0, () => remote().enable()))
   ipcMain.handle('remote-settings:disable', remoteIpc(0, () => remote().disable()))
   ipcMain.handle('remote-settings:pairing-begin', remoteIpc(0, () => remote().beginPairing()))
+  ipcMain.handle('remote-settings:pairing-copy-content', remoteIpc(1, async ([pairingId]) => {
+    const content = await remote().pairingClipboardContent(pairingId)
+    clipboard.writeText(content)
+    return { copied: true as const }
+  }))
   ipcMain.handle('remote-settings:pairing-cancel', remoteIpc(1, ([pairingId]) => remote().cancelPairing(pairingId)))
   ipcMain.handle('remote-settings:pairing-decide', remoteIpc(1, ([input]) => remote().decidePairing(input)))
   ipcMain.handle('remote-settings:device-revoke', remoteIpc(1, ([deviceId]) => remote().revokeDevice(deviceId)))

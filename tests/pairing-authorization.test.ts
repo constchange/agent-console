@@ -65,9 +65,44 @@ describe('pairing and remote authorization', () => {
     const claimed = await pairing.claim(envelope)
     expect(claimed.sas).toMatch(/^\d{6}$/)
     expect(store.getDevice(deviceId)).toBeNull()
+    const waitingEnvelope = signedEnvelope({
+      privateKey: key.privateKey,
+      method: 'GET',
+      target: `/v1/pairings/${qr.pairingId}/status`,
+      workstationId,
+      deviceId,
+    })
+    expect(pairing.status(waitingEnvelope, qr.pairingId)).toMatchObject({
+      status: 'waiting_for_desktop_confirmation',
+      sas: claimed.sas,
+    })
+    expect(() => pairing.status(waitingEnvelope, qr.pairingId)).toThrow('already received')
+    expect(() => pairing.status(signedEnvelope({
+      privateKey: key.privateKey,
+      method: 'GET',
+      target: `/v1/pairings/${qr.pairingId}/status`,
+      workstationId,
+      deviceId,
+      authorization: 'Bearer attacker.header.signature',
+    }), qr.pairingId)).toThrow('not authorized')
     expect(() => pairing.confirm(qr.pairingId, '000000')).toThrow('does not match')
     pairing.confirm(qr.pairingId, claimed.sas)
     expect(store.getDevice(deviceId)).toMatchObject({ state: 'pending_sync', name: 'My phone' })
+    expect(pairing.status(signedEnvelope({
+      privateKey: key.privateKey,
+      method: 'GET',
+      target: `/v1/pairings/${qr.pairingId}/status`,
+      workstationId,
+      deviceId,
+    }), qr.pairingId)).toMatchObject({ status: 'activating' })
+    store.markDeviceSyncResult(deviceId, 'device.upsert', true)
+    expect(pairing.status(signedEnvelope({
+      privateKey: key.privateKey,
+      method: 'GET',
+      target: `/v1/pairings/${qr.pairingId}/status`,
+      workstationId,
+      deviceId,
+    }), qr.pairingId)).toMatchObject({ status: 'paired' })
     expect(pairing.listPending()).toEqual([])
     expect(store.listDueOutbox(new Date(Date.now() + 1_000).toISOString())[0].payload).not.toHaveProperty('secret')
     pairing.close()

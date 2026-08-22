@@ -152,6 +152,106 @@ describe('terminal window identity and focus', () => {
     expect(closed).toEqual(['0x202'])
   })
 
+  it('focuses the oldest attached tmux client instead of opening or selecting a mirrored client', async () => {
+    const target: AgentConfig = { ...agent('agent-tmux-original', 3303), pid: null, tmuxSession: 'codex3' }
+    const windows: DesktopWindowRecord[] = [
+      { id: '0x303', pid: 9003, title: 'zlj@Office: ~' },
+      { id: '0x367', pid: 9003, title: windowTitle(target) },
+    ]
+    const activated: string[] = []
+    const writes: Array<{ target: string; data: string }> = []
+    const spawnDetached = vi.fn()
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'wmctrl' || args[0] === 'tmux') return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' }
+          throw new Error('unavailable')
+        }
+        if (executable === 'tmux' && args[0] === 'list-clients') {
+          return {
+            stdout: '1786865096\t2797972\t/dev/pts/8\n1786982281\t3769392\t/dev/pts/67\n',
+            stderr: '',
+          }
+        }
+        if (executable === 'wmctrl' && args[0] === '-lp') return { stdout: wmctrlOutput(windows), stderr: '' }
+        if (executable === 'wmctrl' && args[0] === '-i' && args[1] === '-a') {
+          activated.push(args[2])
+          return { stdout: '', stderr: '' }
+        }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => true,
+      writeFile: async (terminal, data) => {
+        writes.push({ target: terminal, data })
+        if (terminal !== '/dev/pts/8') throw new Error('Only the original client may be titled')
+        const title = data.match(/^\u001b]0;(.*)\u0007$/)?.[1]
+        if (title) windows[0].title = title
+      },
+      spawnDetached,
+      delay: async () => undefined,
+    })
+
+    await expect(manager.open(target)).resolves.toMatchObject({ ok: true, action: 'focused' })
+    expect(activated).toEqual(['0x303'])
+    expect(writes.map((write) => write.target)).toEqual(['/dev/pts/8', '/dev/pts/8'])
+    expect(windows[0].title).toBe(windowTitle(target))
+    expect(spawnDetached).not.toHaveBeenCalled()
+  })
+
+  it('never opens a second terminal when an attached tmux client cannot be mapped to a desktop window', async () => {
+    const target: AgentConfig = { ...agent('agent-tmux-unmapped', 4404), pid: null, tmuxSession: 'codex4' }
+    const spawnDetached = vi.fn()
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'wmctrl' || args[0] === 'tmux') return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' }
+          throw new Error('unavailable')
+        }
+        if (executable === 'tmux' && args[0] === 'list-clients') {
+          return { stdout: '1786865096\t2800932\t/dev/pts/10\n', stderr: '' }
+        }
+        if (executable === 'wmctrl' && args[0] === '-lp') return { stdout: '', stderr: '' }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => true,
+      writeFile: async () => { throw new Error('Terminal rejected title change') },
+      spawnDetached,
+      delay: async () => undefined,
+    })
+
+    await expect(manager.open(target)).resolves.toMatchObject({ ok: false, action: 'focus-unavailable' })
+    expect(spawnDetached).not.toHaveBeenCalled()
+  })
+
+  it('reopens a terminal for a proven detached tmux session when list-clients reports no clients', async () => {
+    const target: AgentConfig = { ...agent('agent-tmux-detached', 4405), pid: null, tmuxSession: 'codex-detached' }
+    const spawned: Array<{ executable: string; args: string[] }> = []
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'tmux' || args[0] === 'gnome-terminal') {
+            return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' }
+          }
+          throw new Error('unavailable')
+        }
+        if (executable === 'tmux' && args[0] === 'list-clients') throw new Error('no clients')
+        if (executable === 'tmux' && args[0] === 'display-message') {
+          expect(args).toEqual(['display-message', '-p', '-t', '=codex-detached:', '#{session_attached}'])
+          return { stdout: '0\n', stderr: '' }
+        }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => false,
+      spawnDetached: (executable, args) => { spawned.push({ executable, args }) },
+      delay: async () => undefined,
+    })
+
+    await expect(manager.open(target)).resolves.toMatchObject({ ok: true, action: 'opened' })
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0].executable).toBe('gnome-terminal')
+    expect(spawned[0].args.join(' ')).toContain("tmux attach-session -t '=codex-detached:'")
+  })
+
   it('finds an Antigravity terminal through stdin when stdout and stderr are log files', async () => {
     const target = {
       ...agent('agent-antigravity', 4404),

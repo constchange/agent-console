@@ -4,6 +4,7 @@ import type {
   RemoteApprovalDecisionParams,
   RemoteEvent,
   RemoteTaskAdapter,
+  RemoteTaskHistoryToggleParams,
   RemoteTaskInterruptParams,
   RemoteTaskMessageParams,
   RemoteWriteEnvelope,
@@ -17,6 +18,7 @@ const MAX_CLOCK_SKEW_MS = 30_000
 export interface TaskActionAdapter {
   message(input: { task: PersistedTask; message: string }): Promise<{ ok: boolean }>
   interrupt(input: { task: PersistedTask }): Promise<{ ok: boolean }>
+  toggleHistory(input: { task: PersistedTask }): Promise<{ ok: boolean }>
   decideApproval(input: {
     task: PersistedTask
     approvalId: string
@@ -101,6 +103,7 @@ export class TaskCommandService {
         active: true,
         summary: 'Agent received a remote message.',
         eventType: 'task.message_received',
+        allowTaskVersionDrift: true,
       },
     ))
   }
@@ -122,6 +125,24 @@ export class TaskCommandService {
         active: false,
         summary: 'Agent task was interrupted remotely.',
         eventType: 'task.interrupted',
+      },
+    ))
+  }
+
+  toggleHistory(input: RemoteTaskHistoryToggleParams, effectGuard: () => void = () => undefined): Promise<RemoteActionResult> {
+    validateEnvelope(input)
+    return this.enqueue(input.taskId, () => this.execute(
+      'task.history_toggle',
+      input,
+      {},
+      effectGuard,
+      (adapter, task) => adapter.toggleHistory({ task }),
+      {
+        successAction: 'history_toggled',
+        successMessage: 'Ctrl+T was sent to the verified Agent terminal.',
+        failureAction: 'history_toggle_rejected',
+        failureMessage: 'The Agent terminal did not accept Ctrl+T.',
+        allowTaskVersionDrift: true,
       },
     ))
   }
@@ -193,15 +214,16 @@ export class TaskCommandService {
       successMessage: string
       failureAction: string
       failureMessage: string
-      nextStatus: PersistedTask['status']
-      active: boolean
-      summary: string
-      eventType: string
+      nextStatus?: PersistedTask['status']
+      active?: boolean
+      summary?: string
+      eventType?: string
       approval?: {
         id: string
         status: 'approved' | 'rejected'
         decisionSummary: string
       }
+      allowTaskVersionDrift?: boolean
     },
   ): Promise<RemoteActionResult> {
     // A request may have waited behind an earlier action for the same task.
@@ -222,6 +244,7 @@ export class TaskCommandService {
       actor: envelope.actor,
       issuedAt: envelope.issuedAt,
       expiresAt: envelope.expiresAt,
+      allowTaskVersionDrift: completion.allowTaskVersionDrift,
       body: operationBody,
     })
     const claim = this.ledger.claimRemoteRequest({
@@ -234,6 +257,7 @@ export class TaskCommandService {
       requestHash,
       issuedAt: envelope.issuedAt,
       expiresAt: envelope.expiresAt,
+      allowTaskVersionDrift: completion.allowTaskVersionDrift,
     })
     switch (claim.kind) {
       case 'duplicate':
@@ -266,12 +290,13 @@ export class TaskCommandService {
         message: outcome.ok ? completion.successMessage : completion.failureMessage,
         outcome: outcome.ok ? 'completed' : 'failed',
         ...(outcome.ok ? {
-          nextStatus: completion.nextStatus,
-          active: completion.active,
-          summary: completion.summary,
-          eventType: completion.eventType,
+          ...(completion.nextStatus == null ? {} : { nextStatus: completion.nextStatus }),
+          ...(completion.active == null ? {} : { active: completion.active }),
+          ...(completion.summary == null ? {} : { summary: completion.summary }),
+          ...(completion.eventType == null ? {} : { eventType: completion.eventType }),
           ...(completion.approval ? { approval: completion.approval } : {}),
         } : {}),
+        allowTaskVersionDrift: completion.allowTaskVersionDrift,
       })
       for (const event of completed.events) this.publish(event)
       return completed.response

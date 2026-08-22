@@ -68,6 +68,18 @@ function hasOnlyEventQuery(url: URL): boolean {
   return true
 }
 
+function hasOnlyHistoryQuery(url: URL): boolean {
+  const allowed = new Set(['before', 'limit'])
+  for (const key of new Set(url.searchParams.keys())) {
+    if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) return false
+  }
+  const before = url.searchParams.get('before')
+  const limit = url.searchParams.get('limit')
+  if (before != null && !/^\d{1,16}$/.test(before)) return false
+  if (limit != null && (!/^\d{1,2}$/.test(limit) || Number(limit) < 1 || Number(limit) > 20)) return false
+  return true
+}
+
 class FixedWindowLimiter {
   private readonly windows = new Map<string, RateWindow>()
 
@@ -125,12 +137,17 @@ function routeInfo(method: string, target: string): RouteInfo | null {
   const path = url.pathname
   if (method === 'GET' && path === '/healthz' && !url.search) return { kind: 'health' }
   if (method === 'POST' && /^\/v1\/pairings\/[0-9a-f-]{36}\/claim$/i.test(path) && !url.search) return { kind: 'pairing' }
+  if (method === 'GET' && /^\/v1\/pairings\/[0-9a-f-]{36}\/status$/i.test(path) && !url.search) return { kind: 'pairing' }
   if (method === 'GET' && path === '/v1/events/stream' && hasOnlyEventQuery(url)) return { kind: 'events' }
+  if (method === 'GET' && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/history$/.test(path)
+    && hasOnlyHistoryQuery(url)) return { kind: 'read' }
   if (method === 'GET' && (path === '/v1/dashboard'
     || /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}$/.test(path)
-    || /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}$/.test(path)) && !url.search) return { kind: 'read' }
+    || /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}$/.test(path)
+    || /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/terminal-frame$/.test(path)) && !url.search) return { kind: 'read' }
   if (method === 'GET' && path === '/v1/events' && hasOnlyEventQuery(url)) return { kind: 'read' }
-  if (method === 'POST' && /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|interrupt)$/.test(path) && !url.search) return { kind: 'write' }
+  if (method === 'POST' && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/recover$/.test(path) && !url.search) return { kind: 'write' }
+  if (method === 'POST' && /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|history-toggle|interrupt)$/.test(path) && !url.search) return { kind: 'write' }
   if (method === 'POST' && /^\/v1\/approvals\/[a-zA-Z0-9_.:-]{1,160}\/decision$/.test(path) && !url.search) return { kind: 'approval' }
   return null
 }
@@ -353,6 +370,10 @@ export class GatewayHttpServer {
           this.activeHealthProbes = Math.max(0, this.activeHealthProbes - 1)
         }
         return
+      }
+
+      if (route.kind === 'pairing' && !this.limiter.take('pairing', 120, 60_000)) {
+        throw new RemoteSecurityError(429, 'TOO_MANY_REQUESTS', 'Pairing request limit was reached.')
       }
 
       const isPost = method === 'POST'

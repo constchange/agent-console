@@ -1,6 +1,8 @@
 # Mobile Remote deployment (Linux)
 
-Agent Console Remote is opt-in and fail-closed. The desktop Core still exposes no TCP listener: it creates two private Unix sockets, one for the desktop API and one for the smaller redacted Gateway API. A separate user service binds the HTTP Gateway to `127.0.0.1`, and `autossh` carries that loopback port to another loopback-only port on a VPS. Caddy or Nginx is the only public listener, on HTTPS 443.
+The Android client and its Pixel 6 setup instructions live in [`mobile/android/README.md`](../mobile/android/README.md). It uses this same VPS HTTPS/autossh path and does not require Tailscale. A verified single-pane tmux Agent provides full live text view/input; its live view follows the newly measured bottom without overriding deliberate upward reading. A separate View-authorized history screen reads only Core-resolved Codex, Claude, or Antigravity transcripts through bounded reverse byte-cursor pages and never sends Ctrl+T to the live CLI. Supported AI CLIs outside tmux can also receive input after an exact X11 process/PTY/window binding, but expose only bounded live status/session summaries because terminal scrollback is not readable from the child PTY.
+
+Agent Console Remote is opt-in and fail-closed. The desktop Core still exposes no TCP listener: it creates two private Unix sockets, one for the desktop API and one for the smaller allowlisted Gateway API. A separate user service binds the HTTP Gateway to `127.0.0.1`, and `autossh` carries that loopback port to another loopback-only port on a VPS. Caddy or Nginx is the only public listener, on HTTPS 443.
 
 An unconfigured desktop shows **Administrator setup required**. Registration and pairing are not presented as successful until Core reports a configured Supabase project, secure credential storage, and healthy services.
 

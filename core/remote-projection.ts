@@ -1,7 +1,8 @@
-import type { RuntimeAgent, RuntimeSnapshot } from '../shared/types'
+import type { ConsoleState, RuntimeAgent, RuntimeSnapshot } from '../shared/types'
 import type {
   RemoteAgentDetail,
   RemoteAgentStatus,
+  RemoteAgentKind,
   RemoteAgentView,
   RemoteApprovalView,
   RemoteCapabilities,
@@ -11,7 +12,10 @@ import type {
 } from '../shared/remote-protocol'
 import type { PersistedApproval, PersistedTask } from './services/task-ledger'
 
-export type RemoteCapabilityResolver = (task: PersistedTask | null) => RemoteCapabilities
+export type RemoteCapabilityResolver = (
+  agent: RuntimeAgent,
+  task: PersistedTask | null,
+) => RemoteCapabilities
 
 function cleanDisplay(value: string, fallback: string, max: number): string {
   const clean = value
@@ -43,6 +47,26 @@ function remoteAgentStatus(agent: RuntimeAgent, task: PersistedTask | null): Rem
   return 'working'
 }
 
+function runtimeCreatedAt(agent: RuntimeAgent): string | null {
+  if (agent.aiSession?.createdAt) return agent.aiSession.createdAt
+  if (!agent.pid || agent.runtimeSeconds <= 0) return null
+  const capturedAt = Date.parse(agent.lastUpdated)
+  return Number.isFinite(capturedAt)
+    ? new Date(capturedAt - agent.runtimeSeconds * 1_000).toISOString()
+    : null
+}
+
+function detectedPid(agent: RuntimeAgent): number | null {
+  const candidate = Object.hasOwn(agent, 'detectedPid') ? agent.detectedPid : agent.pid
+  return Number.isSafeInteger(candidate) && Number(candidate) > 1 ? Number(candidate) : null
+}
+
+function providerSessionId(agent: RuntimeAgent): string {
+  if (agent.kind !== 'codex' && agent.kind !== 'claude' && agent.kind !== 'antigravity') return ''
+  const candidate = agent.aiSessionId || agent.recoverySessionId || ''
+  return /^[a-f0-9-]{16,64}$/i.test(candidate) ? candidate.toLowerCase() : ''
+}
+
 function agentView(
   agent: RuntimeAgent,
   task: PersistedTask | null,
@@ -51,18 +75,35 @@ function agentView(
   return {
     id: agent.id,
     projectId: agent.projectId,
+    order: agent.order,
     name: cleanDisplay(agent.name, 'Agent', 100),
+    kind: remoteAgentKind(agent.kind),
     emoji: cleanDisplay(agent.emoji, '●', 12),
     color: /^#[a-f0-9]{6}$/i.test(agent.color) ? agent.color : '#8b98a9',
     status: remoteAgentStatus(agent, task),
+    pid: detectedPid(agent),
+    sessionId: providerSessionId(agent),
     updatedAt: agent.lastUpdated,
+    createdAt: runtimeCreatedAt(agent),
+    workingDirectory: cleanDisplay(agent.aiSession?.workingDirectory || agent.cwd, '', 500),
+    goal: cleanDisplay(agent.aiSession?.goal || agent.goal, '', 500),
+    note: cleanDisplay(agent.note, '', 1_000),
+    firstPrompt: cleanDisplay(agent.aiSession?.firstPrompt ?? '', '', 200),
+    latestPrompt: cleanDisplay(agent.aiSession?.latestPrompt ?? '', '', 200),
+    lastCompletedResponse: cleanDisplay(agent.aiSession?.lastCompletedResponse ?? '', '', 300),
     task: task ? remoteTaskView(task) : null,
-    capabilities: capabilities(task),
+    capabilities: capabilities(agent, task),
   }
+}
+
+function remoteAgentKind(kind: RuntimeAgent['kind']): RemoteAgentKind {
+  if (kind === 'codex' || kind === 'claude' || kind === 'antigravity') return kind
+  return 'other'
 }
 
 export function createRemoteDashboard(
   snapshot: RuntimeSnapshot,
+  state: ConsoleState,
   tasks: PersistedTask[],
   cursor: RemoteEventCursor,
   capabilities: RemoteCapabilityResolver,
@@ -72,6 +113,19 @@ export function createRemoteDashboard(
   )
   return {
     capturedAt: snapshot.capturedAt,
+    groups: state.groups
+      .map((group) => ({ id: group.id, name: cleanDisplay(group.name, 'Category', 100), order: group.order }))
+      .sort((left, right) => left.order - right.order),
+    projects: state.projects
+      .map((project) => ({
+        id: project.id,
+        groupId: project.groupId,
+        name: cleanDisplay(project.name, 'Project', 100),
+        emoji: cleanDisplay(project.emoji, '◆', 12),
+        color: /^#[a-f0-9]{6}$/i.test(project.color) ? project.color : '#8b98a9',
+        order: project.order,
+      }))
+      .sort((left, right) => left.order - right.order),
     agents: snapshot.agents.map((agent) => agentView(
       agent,
       activeByAgent.get(agent.id) ?? null,

@@ -31,6 +31,18 @@ function createdAt(agent: RuntimeAgent): string | null {
     : null
 }
 
+function detectedPid(agent: RuntimeAgent): number | null {
+  const candidate = Object.hasOwn(agent, 'detectedPid') ? agent.detectedPid : agent.pid
+  return Number.isSafeInteger(candidate) && Number(candidate) > 1 ? Number(candidate) : null
+}
+
+function sessionIdLabel(kind: RuntimeAgent['kind']): string {
+  if (kind === 'codex') return 'Codex UUID'
+  if (kind === 'claude') return 'Claude session ID'
+  if (kind === 'antigravity') return 'Antigravity conversation ID'
+  return 'Session ID'
+}
+
 export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onDelete }: AgentCardProps) {
   const i18n = useI18n()
   const { t } = i18n
@@ -39,6 +51,9 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
     const session = agent.aiSession
     const effectiveGoal = session?.goal.trim() || agent.goal.trim()
     const creationTime = createdAt(agent)
+    const workingDirectory = session?.workingDirectory?.trim() || agent.cwd
+    const processId = detectedPid(agent)
+    const sessionId = agent.aiSessionId || agent.recoverySessionId || ''
     const summaries = [
       { label: t('First command'), value: firstCharacters(session?.firstPrompt ?? '', 50), empty: t('No recorded command') },
       { label: t('Latest command'), value: firstCharacters(session?.latestPrompt ?? '', 50), empty: t('No recorded command') },
@@ -75,8 +90,16 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
             <dd>{creationTime ? i18n.formatDateTime(creationTime) : '—'}</dd>
           </div>
           <div>
+            <dt>PID</dt>
+            <dd>{processId ?? '—'}</dd>
+          </div>
+          <div>
             <dt>{t('Working folder')}</dt>
-            <dd title={agent.cwd}>{agent.cwd ? shortPath(agent.cwd, i18n) : '—'}</dd>
+            <dd title={workingDirectory}>{workingDirectory ? shortPath(workingDirectory, i18n) : '—'}</dd>
+          </div>
+          <div className="ai-card__session-id">
+            <dt>{t(sessionIdLabel(agent.kind))}</dt>
+            <dd title={sessionId}>{sessionId || '—'}</dd>
           </div>
         </dl>
 

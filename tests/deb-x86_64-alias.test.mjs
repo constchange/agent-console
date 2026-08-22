@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -26,6 +26,9 @@ async function buildMinimalDeb(releaseDirectory, architecture) {
   const packageRoot = path.join(releaseDirectory, `package-${architecture}`)
   const controlDirectory = path.join(packageRoot, 'DEBIAN')
   await mkdir(controlDirectory, { recursive: true })
+  // dpkg requires DEBIAN to be searchable even when the developer runs the
+  // suite with a privacy-first 0077 umask.
+  await chmod(controlDirectory, 0o755)
   await writeFile(path.join(controlDirectory, 'control'), [
     'Package: agent-console-alias-fixture',
     'Version: 1.0.0',

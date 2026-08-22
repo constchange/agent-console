@@ -4,7 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AiSessionSummary, ProcessInfo } from '../../shared/types'
+import type { RemoteHistoryProvider } from '../../shared/remote-protocol'
 import { CodexSessionInspector } from './codex-session-inspector'
+import { readSessionHistoryPage, type SessionHistoryPage } from './session-history-reader'
 
 const HEAD_BYTES = 2 * 1024 * 1024
 const TAIL_BYTES = 4 * 1024 * 1024
@@ -35,6 +37,7 @@ interface CachedInspection {
 interface SessionPart {
   sessionId: string | null
   createdAt: string | null
+  workingDirectory: string
   firstPrompt: string
   latestPrompt: string
   lastCompletedResponse: string
@@ -64,7 +67,13 @@ function lastCharacters(value: string, count: number): string {
 }
 
 function validTimestamp(value: unknown): string | null {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null
+  if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return value
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const milliseconds = value < 10_000_000_000 ? value * 1_000 : value
+    const timestamp = new Date(milliseconds)
+    return Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : null
+  }
+  return null
 }
 
 function messageContent(value: unknown, includeToolResults = false): string {
@@ -85,6 +94,7 @@ function emptyPart(): SessionPart {
   return {
     sessionId: null,
     createdAt: null,
+    workingDirectory: '',
     firstPrompt: '',
     latestPrompt: '',
     lastCompletedResponse: '',
@@ -96,6 +106,7 @@ function mergeParts(head: SessionPart, tail: SessionPart): AiRuntimeSession {
   return {
     summary: {
       createdAt: head.createdAt ?? tail.createdAt,
+      workingDirectory: head.workingDirectory || tail.workingDirectory,
       firstPrompt: firstCharacters(head.firstPrompt || tail.firstPrompt, 50),
       latestPrompt: firstCharacters(tail.latestPrompt || head.latestPrompt, 50),
       lastCompletedResponse: lastCharacters(
@@ -106,6 +117,21 @@ function mergeParts(head: SessionPart, tail: SessionPart): AiRuntimeSession {
     },
     sessionId: head.sessionId ?? tail.sessionId,
     taskActive: tail.taskActive ?? head.taskActive,
+  }
+}
+
+function emptyRuntime(sessionId: string, createdAt: string | null = null): AiRuntimeSession {
+  return {
+    summary: {
+      createdAt,
+      workingDirectory: '',
+      firstPrompt: '',
+      latestPrompt: '',
+      lastCompletedResponse: '',
+      goal: '',
+    },
+    sessionId,
+    taskActive: null,
   }
 }
 
@@ -215,6 +241,7 @@ function claudePart(value: string): SessionPart {
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId : null
     if (!summary.sessionId && sessionId && SESSION_ID_PATTERN.test(sessionId)) summary.sessionId = sessionId
     summary.createdAt ??= validTimestamp(record.timestamp)
+    if (!summary.workingDirectory && typeof record.cwd === 'string') summary.workingDirectory = record.cwd
 
     if (record.type === 'user' && message?.role === 'user' && record.isMeta !== true) {
       const prompt = messageContent(message.content)
@@ -276,8 +303,30 @@ export class ClaudeSessionInspector {
       : this.defaultConfigRoot
     const projectsRoot = path.join(configRoot, 'projects')
     const sessionPath = await this.findSession(processInfo, projectsRoot, allowCwdFallback)
-    if (!sessionPath) return null
+    if (!sessionPath) {
+      const explicitId = argumentSessionId(processInfo.args, ['session-id', 'resume'], 'r')
+      return explicitId ? emptyRuntime(explicitId) : null
+    }
     return this.inspectFile(sessionPath)
+  }
+
+  async inspectSession(sessionIdValue: string): Promise<AiRuntimeSession | null> {
+    if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
+    const sessionId = sessionIdValue.toLowerCase()
+    const sessionPath = await this.findSessionById(
+      path.join(this.defaultConfigRoot, 'projects'),
+      sessionId,
+    )
+    return sessionPath ? this.inspectFile(sessionPath) : emptyRuntime(sessionId)
+  }
+
+  /** Resolves only JSONL files beneath Claude's configured projects root. */
+  async historyFile(sessionIdValue: string): Promise<string | null> {
+    if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
+    return this.findSessionById(
+      path.join(this.defaultConfigRoot, 'projects'),
+      sessionIdValue.toLowerCase(),
+    )
   }
 
   private async inspectFile(sessionPath: string): Promise<AiRuntimeSession | null> {
@@ -387,6 +436,7 @@ function antigravityPart(value: string): SessionPart {
     }
     if (!record) continue
     summary.createdAt ??= validTimestamp(record.created_at)
+    if (!summary.workingDirectory && typeof record.cwd === 'string') summary.workingDirectory = record.cwd
     const status = typeof record.status === 'string' ? record.status : ''
     if (/running|pending|in_progress/i.test(status)) summary.taskActive = true
     if (/cancelled|canceled|failed|error|killed/i.test(status)) summary.taskActive = false
@@ -432,6 +482,7 @@ export class AntigravitySessionInspector {
   private readonly procRoot: string
   private readonly appDataRoot: string
   private readonly presenceRoot: string
+  private readonly conversationsRoot: string
   private readonly summaryDatabasePath: string
   private readonly cache = new Map<string, CachedInspection>()
   private summaryDatabase: DatabaseSync | null = null
@@ -440,6 +491,7 @@ export class AntigravitySessionInspector {
     this.procRoot = path.resolve(options.procRoot ?? '/proc')
     this.appDataRoot = path.resolve(options.appDataRoot ?? path.join(os.homedir(), '.gemini', 'antigravity-cli'))
     this.presenceRoot = path.join(this.appDataRoot, 'presence')
+    this.conversationsRoot = path.join(this.appDataRoot, 'conversations')
     this.summaryDatabasePath = path.resolve(
       options.summaryDatabasePath ?? path.join(this.appDataRoot, 'conversation_summaries.db'),
     )
@@ -449,6 +501,18 @@ export class AntigravitySessionInspector {
     if (!Number.isSafeInteger(processInfo.pid) || processInfo.pid <= 0) return null
     const sessionId = await this.findConversationId(processInfo.pid, processInfo.args)
     if (!sessionId) return null
+    const value = await this.inspectSession(sessionId)
+    if (!value) return null
+
+    const stored = this.readStoredLifecycle(sessionId)
+    if (stored?.killed) value.taskActive = false
+    else if (stored?.notFullyIdle) value.taskActive = true
+    return value
+  }
+
+  async inspectSession(sessionIdValue: string): Promise<AiRuntimeSession | null> {
+    if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
+    const sessionId = sessionIdValue.toLowerCase()
     const sessionPath = path.join(
       this.appDataRoot,
       'brain',
@@ -459,7 +523,7 @@ export class AntigravitySessionInspector {
     )
     const cached = this.cache.get(sessionPath)
     const version = await fileVersion(sessionPath)
-    if (!version) return null
+    if (!version) return emptyRuntime(sessionId, await this.sessionCreatedAt(sessionId))
     let value: AiRuntimeSession
     if (cached && cached.size === version.size && cached.modifiedAt === version.modifiedAt) {
       value = structuredClone(cached.value)
@@ -472,11 +536,38 @@ export class AntigravitySessionInspector {
       while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!)
       value = structuredClone(value)
     }
-
-    const stored = this.readStoredLifecycle(sessionId)
-    if (stored?.killed) value.taskActive = false
-    else if (stored?.notFullyIdle) value.taskActive = true
     return value
+  }
+
+  /** Resolves the deterministic provider-owned Antigravity transcript. */
+  async historyFile(sessionIdValue: string): Promise<string | null> {
+    if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
+    const candidate = path.join(
+      this.appDataRoot,
+      'brain',
+      sessionIdValue.toLowerCase(),
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    return await fileVersion(candidate) ? candidate : null
+  }
+
+  private async sessionCreatedAt(sessionId: string): Promise<string | null> {
+    for (const candidate of [
+      path.join(this.conversationsRoot, `${sessionId}.db`),
+      path.join(this.appDataRoot, 'brain', sessionId),
+      path.join(this.presenceRoot, `${sessionId}.lock`),
+    ]) {
+      try {
+        const stats = await fs.stat(candidate)
+        const milliseconds = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.ctimeMs
+        if (Number.isFinite(milliseconds) && milliseconds > 0) return new Date(milliseconds).toISOString()
+      } catch {
+        // Try the next provider-owned artifact.
+      }
+    }
+    return null
   }
 
   private async findConversationId(pid: number, args: string): Promise<string | null> {
@@ -525,19 +616,61 @@ export class AiSessionInspector {
 
   async inspectRuntime(processInfo: ProcessInfo, allowClaudeCwdFallback = true): Promise<AiRuntimeSession | null> {
     if (processInfo.kind === 'codex') {
-      const value = await this.codex.inspectRuntime(processInfo.pid)
-      return value ? {
+      const value = await this.codex.inspectRuntime(processInfo)
+      const result = value ? {
         summary: value.summary,
         sessionId: value.threadId,
         taskActive: value.taskActive,
       } : null
+      if (result) result.summary.workingDirectory ||= processInfo.cwd
+      return result
     }
     if (processInfo.kind === 'claude') {
-      return this.claude.inspectRuntime(processInfo, allowClaudeCwdFallback)
+      const result = await this.claude.inspectRuntime(processInfo, allowClaudeCwdFallback)
+      if (result) result.summary.workingDirectory ||= processInfo.cwd
+      return result
     }
     if (processInfo.kind === 'antigravity') {
-      return this.antigravity.inspectRuntime(processInfo)
+      const result = await this.antigravity.inspectRuntime(processInfo)
+      if (result) result.summary.workingDirectory ||= processInfo.cwd
+      return result
     }
     return null
+  }
+
+  async inspectSession(
+    provider: 'codex' | 'claude' | 'antigravity',
+    sessionId: string,
+  ): Promise<AiRuntimeSession | null> {
+    if (provider === 'codex') {
+      const value = await this.codex.inspectSession(sessionId)
+      return value ? {
+        summary: value.summary,
+        sessionId: value.threadId,
+        // A stored rollout describes the last recorded lifecycle, not whether
+        // an unobserved process is currently executing that turn.
+        taskActive: null,
+      } : null
+    }
+    const value = provider === 'claude'
+      ? await this.claude.inspectSession(sessionId)
+      : await this.antigravity.inspectSession(sessionId)
+    return value ? { ...value, taskActive: null } : null
+  }
+
+  async historyPage(
+    provider: RemoteHistoryProvider,
+    sessionId: string,
+    before: number | null,
+    limit: number,
+  ): Promise<SessionHistoryPage | null> {
+    const filePath = provider === 'codex'
+      ? await this.codex.historyFile(sessionId)
+      : provider === 'claude'
+        ? await this.claude.historyFile(sessionId)
+        : await this.antigravity.historyFile(sessionId)
+    return filePath
+      ? readSessionHistoryPage(filePath, provider, before, limit)
+      : null
   }
 }

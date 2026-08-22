@@ -12,12 +12,21 @@ import type {
   TmuxPaneInfo,
 } from '../../shared/types'
 import { isAiCliKind } from '../../shared/types'
+import type { RemoteHistoryProvider } from '../../shared/remote-protocol'
 import { classifyProcess, inferStatus, suggestedPresentation } from './classification'
 import { AiSessionInspector } from './ai-session-inspector'
+import type { SessionHistoryPage } from './session-history-reader'
 import { SystemManager } from './system-manager'
 
 const execFileAsync = promisify(execFile)
 const ANSI_PATTERN = /[\u001b\u009b][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g
+
+export interface SavedAiSessionReference {
+  provider: 'codex' | 'claude' | 'antigravity'
+  sessionId: string
+}
+
+export type SavedAiSessionProvider = (agentId: string) => SavedAiSessionReference | null
 
 function cleanOutput(value: string): string {
   return value.replace(ANSI_PATTERN, '').replace(/\r/g, '').trim()
@@ -137,6 +146,11 @@ function processDescendants(rootPid: number, processes: ProcessInfo[]): ProcessI
 
 function bestPaneProcess(pane: TmuxPaneInfo, processes: ProcessInfo[]): ProcessInfo | null {
   const root = processes.find((item) => item.pid === pane.panePid) ?? null
+  // tmux may start an AI CLI with `exec`, making the provider process the pane
+  // root itself. Prefer that exact process before looking at descendants: an
+  // AI CLI commonly owns MCP servers, Node REPLs, and code-mode helpers, and
+  // selecting one of those children loses the provider transcript descriptor.
+  if (root && isAiCliKind(root.kind)) return root
   const descendants = processDescendants(pane.panePid, processes)
   const aiCli = descendants
     .filter((item) => isAiCliKind(item.kind))
@@ -334,6 +348,14 @@ export function buildDiscovered(
 ): DiscoveredItem[] {
   const configuredPids = new Set(configuredAgents.map((agent) => agent.pid).filter((pid): pid is number => Boolean(pid)))
   const configuredSessions = new Set(configuredAgents.map((agent) => agent.tmuxSession).filter(Boolean))
+  // tmux session groups can expose the same globally unique pane through more
+  // than one session name (for example both "codex" and "codex-36"). Treat the
+  // pane as the process identity: a configured alias hides every linked alias,
+  // and an unconfigured linked pane is offered only once in discovery.
+  const configuredPaneIds = new Set(
+    panes.filter((pane) => configuredSessions.has(pane.session)).map((pane) => pane.paneId),
+  )
+  const seenPaneIds = new Set<string>()
   const paneProcessPids = new Set<number>()
   const discovered: DiscoveredItem[] = []
 
@@ -347,7 +369,12 @@ export function buildDiscovered(
       paneProcessPids.add(processInfo.pid)
       for (const descendant of processDescendants(pane.panePid, processes)) paneProcessPids.add(descendant.pid)
     }
-    if (configuredSessions.has(pane.session)) continue
+    if (
+      configuredPaneIds.has(pane.paneId)
+      || seenPaneIds.has(pane.paneId)
+      || Boolean(processInfo && configuredPids.has(processInfo.pid))
+    ) continue
+    seenPaneIds.add(pane.paneId)
     const presentation = suggestedPresentation(paneKind)
     const providerName = paneKind === 'codex' ? 'Codex' : paneKind === 'claude' ? 'Claude' : 'Antigravity'
     const name = `${providerName} · ${pane.session}`
@@ -458,6 +485,7 @@ async function buildRuntimeAgents(
   processes: ProcessInfo[],
   panes: TmuxPaneInfo[],
   aiSessions: AiSessionInspector,
+  savedSession: SavedAiSessionProvider,
 ): Promise<RuntimeAgent[]> {
   const capturedAt = new Date().toISOString()
   const claudeProcessesByCwd = new Map<string, number>()
@@ -471,7 +499,7 @@ async function buildRuntimeAgents(
       const { processInfo, pane } = findAgentProcess(agent, processes, panes)
       const logOutput = await readFileTail(agent.logPath)
       const rawOutput = logOutput || pane?.lastOutput || ''
-      const aiRuntime = isAiCliKind(agent.kind) && processInfo
+      const liveAiRuntime = isAiCliKind(agent.kind) && processInfo
         ? await aiSessions.inspectRuntime(
             processInfo,
             processInfo.kind !== 'claude'
@@ -479,8 +507,21 @@ async function buildRuntimeAgents(
               || (claudeProcessesByCwd.get(path.resolve(processInfo.cwd)) ?? 0) <= 1,
           )
         : null
+      const saved = isAiCliKind(agent.kind) ? savedSession(agent.id) : null
+      const matchingSaved = saved?.provider === agent.kind ? saved : null
+      const savedSessionId = matchingSaved?.sessionId ?? null
+      const savedAiRuntime = !liveAiRuntime
+        && matchingSaved
+        ? await aiSessions.inspectSession(matchingSaved.provider, matchingSaved.sessionId)
+        : null
+      const aiRuntime = liveAiRuntime ?? savedAiRuntime
+      const detectedPid = processInfo
+        && (!isAiCliKind(agent.kind) || processInfo.kind === agent.kind)
+        ? processInfo.pid
+        : null
       return {
         ...agent,
+        detectedPid,
         pid: processInfo?.pid ?? agent.pid ?? null,
         cpu: processInfo?.cpu ?? 0,
         memory: processInfo?.memory ?? 0,
@@ -499,6 +540,11 @@ async function buildRuntimeAgents(
         processState: processInfo?.processState ?? '',
         terminalOpen: false,
         aiSession: aiRuntime?.summary ?? null,
+        // Only a live, exact association may refresh the durable recovery
+        // binding. A stored-session fallback is for card metadata and must not
+        // make an old identifier look newly observed.
+        aiSessionId: liveAiRuntime?.sessionId ?? null,
+        recoverySessionId: liveAiRuntime?.sessionId ?? savedSessionId,
       }
     }),
   )
@@ -517,6 +563,7 @@ export class ProcessMonitor {
   constructor(
     private readonly stateProvider: () => ConsoleState,
     private readonly system: SystemManager,
+    private readonly savedSession: SavedAiSessionProvider = () => null,
   ) {}
 
   start(): void {
@@ -554,6 +601,15 @@ export class ProcessMonitor {
 
   get current(): RuntimeSnapshot | null {
     return this.snapshot ? structuredClone(this.snapshot) : null
+  }
+
+  historyPage(
+    provider: RemoteHistoryProvider,
+    sessionId: string,
+    before: number | null,
+    limit: number,
+  ): Promise<SessionHistoryPage | null> {
+    return this.aiSessions.historyPage(provider, sessionId, before, limit)
   }
 
   async scan(includeDiscovery = this.activeClients > 0): Promise<RuntimeSnapshot> {
@@ -597,7 +653,7 @@ export class ProcessMonitor {
     }
     const configuredSessions = new Set(state.agents.map((agent) => agent.tmuxSession).filter(Boolean))
     const panes = await listTmuxPanes(capabilities.tmux, includeDiscovery ? null : configuredSessions)
-    const agents = await buildRuntimeAgents(state, processes, panes, this.aiSessions)
+    const agents = await buildRuntimeAgents(state, processes, panes, this.aiSessions, this.savedSession)
     const discovered = includeDiscovery
       ? await enrichDiscoveredAiSessions(buildDiscovered(processes, panes, agents), processes, this.aiSessions)
       : []

@@ -167,6 +167,7 @@ function fakeComponents(initial: RemoteControlStatus): {
     enableRemote: () => current,
     disableRemote: () => current,
     beginPairing: async () => ({ pairingId: '', workstationId, expiresAt: '', qrDataUrl: '' }),
+    pairingClipboardContent: (pairingId: string) => `agent-console://pair?v=1&p=${pairingId}`,
     cancelPairing: () => current,
     confirmPairing: () => current,
     revokeDevice: () => current,
@@ -219,6 +220,8 @@ describe('CoreRemoteManager production boundary', () => {
     expect(GATEWAY_CORE_METHODS).not.toContain('remote.task.message' as never)
     expect(DESKTOP_CORE_METHODS).toContain('remote.settings.get')
     expect(DESKTOP_CORE_METHODS).toContain('remote.auth.completePasswordRecovery')
+    expect(DESKTOP_CORE_METHODS).toContain('remote.pairing.copyContent')
+    expect(GATEWAY_CORE_METHODS).not.toContain('remote.pairing.copyContent' as never)
   })
 
   it('starts honestly when config is absent or secure storage is unavailable', async () => {
@@ -331,6 +334,13 @@ describe('CoreRemoteManager production boundary', () => {
       publishDesktop: (type) => published.push(type),
     })
     await manager.start()
+
+    await expect(manager.handle('remote.pairing.copyContent', {
+      pairingId: deviceOne,
+    }, desktopContext)).resolves.toEqual({
+      pairingId: deviceOne,
+      content: `agent-console://pair?v=1&p=${deviceOne}`,
+    })
 
     const settings = manager.settings()
     expect(settings.agents[0].permissions).toEqual({

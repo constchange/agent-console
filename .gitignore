@@ -16,3 +16,11 @@ id_ed25519.pub
 *.key
 *.p12
 *.pfx
+
+# Android mobile client build state and local signing material
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/**/build/
+mobile/android/*.jks
+mobile/android/*.keystore
+mobile/android/.keys/

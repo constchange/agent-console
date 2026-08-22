@@ -1,8 +1,14 @@
 import type { ActionResult, AgentConfig, CoreTaskRecord, RuntimeAgent, RuntimeSnapshot } from '../../shared/types'
 import type { CodexAdapterEvent, CodexAppServerCallbacks, CodexApprovalRequest, StartCodexTaskOptions } from './codex-app-server'
 import { CodexAppServerAdapter } from './codex-app-server'
+import {
+  DirectTerminalControlAdapter,
+  sameDirectTerminalIdentity,
+  type DirectTerminalIdentity,
+} from './direct-terminal-control'
 import { TmuxControlAdapter, type TmuxProcessIdentity } from './tmux-control'
 import type { RemoteEvent, RemoteTaskAdapter } from '../../shared/remote-protocol'
+import type { RemoteTerminalFrame } from '../../shared/remote-protocol'
 import type { TaskActionAdapters } from '../services/task-command-service'
 import { TaskLedger, type PersistedTask, type SnapshotTaskAdapterSelector } from '../services/task-ledger'
 
@@ -18,7 +24,8 @@ export interface StructuredCodexControl {
 }
 
 export interface CoreTaskRuntimeDependencies {
-  tmuxControl: Pick<TmuxControlAdapter, 'inspect' | 'sendMessage' | 'interrupt'>
+  tmuxControl: Pick<TmuxControlAdapter, 'inspect' | 'sendMessage' | 'interrupt' | 'toggleHistory' | 'captureSafeOutput'>
+  directTerminal: Pick<DirectTerminalControlAdapter, 'inspect' | 'sendMessage' | 'interrupt' | 'toggleHistory' | 'captureSafeOutput'>
   createStructuredCodex(callbacks: CodexAppServerCallbacks): StructuredCodexControl
 }
 
@@ -31,6 +38,11 @@ interface TmuxBinding {
   agentId: string
   session: string
   identity: TmuxProcessIdentity
+}
+
+interface DirectTerminalBinding {
+  agentId: string
+  identity: DirectTerminalIdentity
 }
 
 function sameIdentity(left: TmuxProcessIdentity, right: TmuxProcessIdentity): boolean {
@@ -76,11 +88,13 @@ function validPrompt(value: unknown): string {
  */
 export class CoreTaskRuntime {
   private readonly tmuxBindings = new Map<string, TmuxBinding>()
+  private readonly directTerminalBindings = new Map<string, DirectTerminalBinding>()
   private readonly structured: StructuredCodexControl
   private readonly structuredActionsInFlight = new Set<string>()
   private readonly deferredStructuredEvents = new Map<string, CodexAdapterEvent[]>()
   private latestAgents = new Map<string, RuntimeAgent>()
   private stopped = false
+  private readonly terminalFrameSequence = new Map<string, number>()
 
   constructor(
     private readonly ledger: TaskLedger,
@@ -103,10 +117,26 @@ export class CoreTaskRuntime {
 
   actionAdapters(): TaskActionAdapters {
     return {
-      // Observed tmux tasks are intentionally read-only over Mobile Remote.
-      // Process identity checks cannot make a later paste/Enter or C-c atomic
-      // with the foreground Codex process; the pane could return to a shell in
-      // that gap. Only the structured app-server transport is remotely writable.
+      'tmux-compatibility': {
+        message: async ({ task, message }) => {
+          const binding = await this.requireCurrentTmuxBinding(task)
+          return { ok: (await this.dependencies.tmuxControl.sendMessage(
+            binding.session,
+            binding.identity,
+            message,
+            `${task.id}-${Date.now()}`,
+          )).ok }
+        },
+        interrupt: async ({ task }) => {
+          const binding = await this.requireCurrentTmuxBinding(task)
+          return { ok: (await this.dependencies.tmuxControl.interrupt(binding.session, binding.identity)).ok }
+        },
+        toggleHistory: async ({ task }) => {
+          const binding = await this.requireCurrentTmuxBinding(task)
+          return { ok: (await this.dependencies.tmuxControl.toggleHistory(binding.session, binding.identity)).ok }
+        },
+        decideApproval: async () => ({ ok: false }),
+      },
       'codex-structured': {
         message: async ({ task, message }) => this.withStructuredRemoteAction(task.id, async () => ({
           ok: (await this.structured.message(task.id, message)).ok,
@@ -114,15 +144,42 @@ export class CoreTaskRuntime {
         interrupt: async ({ task }) => this.withStructuredRemoteAction(task.id, async () => ({
           ok: (await this.structured.interrupt(task.id)).ok,
         })),
+        toggleHistory: async () => ({ ok: false }),
         decideApproval: async ({ task, approvalId, decision }) => this.withStructuredRemoteAction(task.id, async () => ({
           ok: this.structured.decideApproval(task.id, approvalId, decision).ok,
         })),
+      },
+      'process-monitor': {
+        message: async ({ task, message }) => {
+          const { agent, binding } = this.requireDirectTerminalBinding(task)
+          return { ok: (await this.dependencies.directTerminal.sendMessage(agent, binding.identity, message)).ok }
+        },
+        interrupt: async ({ task }) => {
+          const { agent, binding } = this.requireDirectTerminalBinding(task)
+          return { ok: (await this.dependencies.directTerminal.interrupt(agent, binding.identity)).ok }
+        },
+        toggleHistory: async ({ task }) => {
+          const { agent, binding } = this.requireDirectTerminalBinding(task)
+          return { ok: (await this.dependencies.directTerminal.toggleHistory(agent, binding.identity)).ok }
+        },
+        decideApproval: async () => ({ ok: false }),
       },
     }
   }
 
   canAct(task: PersistedTask): boolean {
-    return task.active && task.adapter === 'codex-structured'
+    return task.active && (
+      task.adapter === 'codex-structured'
+      || task.adapter === 'tmux-compatibility' && this.tmuxBindings.has(task.id)
+      || task.adapter === 'process-monitor' && this.directTerminalBindings.has(task.id)
+    )
+  }
+
+  canViewTerminal(task: PersistedTask): boolean {
+    return task.active && (
+      task.adapter === 'tmux-compatibility' && this.tmuxBindings.has(task.id)
+      || task.adapter === 'process-monitor' && this.directTerminalBindings.has(task.id)
+    )
   }
 
   async reconcileSnapshot(
@@ -132,12 +189,26 @@ export class CoreTaskRuntime {
     if (this.stopped) return
     this.latestAgents = new Map(snapshot.agents.map((agent) => [agent.id, agent]))
     const identities = new Map<string, TmuxProcessIdentity>()
+    const directIdentities = new Map<string, DirectTerminalIdentity>()
     await Promise.all(snapshot.agents.map(async (agent) => {
-      if (agent.kind !== 'codex' || !agent.tmuxSession) return
-      try {
-        identities.set(agent.id, await this.dependencies.tmuxControl.inspect(agent.tmuxSession))
-      } catch {
-        // A missing, multi-pane, dead, shell, or ambiguous target is read-only.
+      if (!['codex', 'claude', 'antigravity'].includes(agent.kind)) return
+      if (agent.tmuxSession) {
+        try {
+          identities.set(agent.id, await this.dependencies.tmuxControl.inspect(agent.tmuxSession))
+        } catch {
+          // A missing, multi-pane, dead, shell, or ambiguous tmux target may
+          // still be eligible for the exact direct-terminal compatibility path.
+        }
+      }
+      if (!identities.has(agent.id)
+        && agent.pid
+        && snapshot.capabilities.wmctrl
+        && snapshot.capabilities.xdotool) {
+        try {
+          directIdentities.set(agent.id, await this.dependencies.directTerminal.inspect(agent))
+        } catch {
+          // A direct CLI without an exact PTY + X11 window binding stays read-only.
+        }
       }
     }))
 
@@ -145,17 +216,31 @@ export class CoreTaskRuntime {
       const active = this.ledger.getActiveTaskForAgent(agent.id)
       if (!active || active.adapter === 'codex-structured') continue
       const identity = identities.get(agent.id)
-      const binding = this.tmuxBindings.get(active.id)
-      const remainsBound = active.adapter === 'tmux-compatibility'
+      const directIdentity = directIdentities.get(agent.id)
+      const tmuxBinding = this.tmuxBindings.get(active.id)
+      const directBinding = this.directTerminalBindings.get(active.id)
+      const remainsTmuxBound = active.adapter === 'tmux-compatibility'
         && identity
-        && binding
-        && binding.session === agent.tmuxSession
-        && sameIdentity(binding.identity, identity)
+        && tmuxBinding
+        && tmuxBinding.session === agent.tmuxSession
+        && sameIdentity(tmuxBinding.identity, identity)
+      const remainsDirectBound = active.adapter === 'process-monitor'
+        && directIdentity
+        && directBinding
+        && sameDirectTerminalIdentity(directBinding.identity, directIdentity)
       const desiredAdapter = identity ? 'tmux-compatibility' : this.safeFallback(fallbackSelector(agent))
-      if (!remainsBound && (active.adapter !== desiredAdapter || active.adapter === 'tmux-compatibility')) {
+      const directBindingChanged = active.adapter === 'process-monitor'
+        && (Boolean(directIdentity) !== Boolean(directBinding)
+          || Boolean(directIdentity && directBinding
+            && !sameDirectTerminalIdentity(directBinding.identity, directIdentity)))
+      if (!remainsTmuxBound
+        && !remainsDirectBound
+        && (active.adapter !== desiredAdapter || active.adapter === 'tmux-compatibility' || directBindingChanged)) {
         this.retireTask(active, identity
-          ? 'The observed Codex process changed; the previous task binding was retired.'
-          : 'The Codex tmux target is no longer safely actionable.')
+          ? 'The observed AI CLI process changed; the previous task binding was retired.'
+          : directIdentity
+            ? 'A verified direct AI CLI terminal binding replaced the previous task binding.'
+            : 'The AI CLI terminal target is no longer safely actionable.')
       }
     }
 
@@ -165,20 +250,31 @@ export class CoreTaskRuntime {
     for (const event of update.events) this.callbacks.publishRemote(event)
 
     const activeIds = new Set<string>()
+    const activeDirectIds = new Set<string>()
     for (const agent of snapshot.agents) {
       const identity = identities.get(agent.id)
-      if (!identity) continue
       const task = this.ledger.getActiveTaskForAgent(agent.id)
-      if (!task || task.adapter !== 'tmux-compatibility') continue
-      activeIds.add(task.id)
-      this.tmuxBindings.set(task.id, {
-        agentId: agent.id,
-        session: agent.tmuxSession,
-        identity,
-      })
+      if (!task) continue
+      if (identity && task.adapter === 'tmux-compatibility') {
+        activeIds.add(task.id)
+        this.tmuxBindings.set(task.id, {
+          agentId: agent.id,
+          session: agent.tmuxSession,
+          identity,
+        })
+        continue
+      }
+      const directIdentity = directIdentities.get(agent.id)
+      if (directIdentity && task.adapter === 'process-monitor') {
+        activeDirectIds.add(task.id)
+        this.directTerminalBindings.set(task.id, { agentId: agent.id, identity: directIdentity })
+      }
     }
     for (const taskId of this.tmuxBindings.keys()) {
       if (!activeIds.has(taskId)) this.tmuxBindings.delete(taskId)
+    }
+    for (const taskId of this.directTerminalBindings.keys()) {
+      if (!activeDirectIds.has(taskId)) this.directTerminalBindings.delete(taskId)
     }
   }
 
@@ -254,9 +350,37 @@ export class CoreTaskRuntime {
     if (this.stopped) return
     this.stopped = true
     this.tmuxBindings.clear()
+    this.directTerminalBindings.clear()
     this.deferredStructuredEvents.clear()
     this.structuredActionsInFlight.clear()
     this.structured.stopAll()
+    this.terminalFrameSequence.clear()
+  }
+
+  async terminalFrame(task: PersistedTask): Promise<RemoteTerminalFrame> {
+    if (!task.active) throw new Error('A terminal view requires an active AI CLI task.')
+    let content: string
+    if (task.adapter === 'tmux-compatibility') {
+      const binding = await this.requireCurrentTmuxBinding(task)
+      content = await this.dependencies.tmuxControl.captureSafeOutput(binding.session, binding.identity)
+    } else if (task.adapter === 'process-monitor') {
+      const { agent, binding } = this.requireDirectTerminalBinding(task)
+      content = await this.dependencies.directTerminal.captureSafeOutput(agent, binding.identity)
+    } else {
+      throw new Error('This task adapter does not expose a terminal frame.')
+    }
+    const lines = content.split('\n')
+    const sequence = (this.terminalFrameSequence.get(task.id) ?? 0) + 1
+    this.terminalFrameSequence.set(task.id, sequence)
+    return {
+      agentId: task.agentId,
+      taskId: task.id,
+      capturedAt: new Date().toISOString(),
+      sequence,
+      columns: Math.max(1, Math.min(240, ...lines.map((line) => Array.from(line).length))),
+      rows: Math.max(1, Math.min(80, lines.length)),
+      content,
+    }
   }
 
   private safeFallback(adapter: RemoteTaskAdapter): RemoteTaskAdapter {
@@ -268,7 +392,7 @@ export class CoreTaskRuntime {
     if (!binding) throw new Error('This tmux task has no verified in-memory process binding.')
     const actual = await this.dependencies.tmuxControl.inspect(binding.session)
     if (!sameIdentity(actual, binding.identity)) {
-      this.retireTask(task, 'The Codex process changed; the previous task binding was retired.')
+      this.retireTask(task, 'The AI CLI process changed; the previous task binding was retired.')
       const agent = this.latestAgents.get(task.agentId)
       if (agent) await this.reconcileSnapshot({
         capturedAt: new Date().toISOString(),
@@ -285,7 +409,7 @@ export class CoreTaskRuntime {
         },
         scanError: null,
       })
-      throw new Error('The Codex process changed after this task was observed; remote input was refused.')
+      throw new Error('The AI CLI process changed after this task was observed; remote input was refused.')
     }
     return binding
   }
@@ -294,6 +418,7 @@ export class CoreTaskRuntime {
     const current = this.ledger.getTask(task.id)
     if (!current?.active) return
     this.tmuxBindings.delete(task.id)
+    this.directTerminalBindings.delete(task.id)
     const changed = this.ledger.transitionTask({
       taskId: current.id,
       status: 'interrupted',
@@ -302,6 +427,18 @@ export class CoreTaskRuntime {
       eventType: 'task.binding_retired',
     })
     if (changed.event) this.callbacks.publishRemote(changed.event)
+  }
+
+  private requireDirectTerminalBinding(task: PersistedTask): {
+    agent: RuntimeAgent
+    binding: DirectTerminalBinding
+  } {
+    const binding = this.directTerminalBindings.get(task.id)
+    const agent = this.latestAgents.get(task.agentId)
+    if (!binding || !agent || binding.agentId !== task.agentId) {
+      throw new Error('This direct terminal task has no verified in-memory process and window binding.')
+    }
+    return { agent, binding }
   }
 
   private requireStructuredTask(taskId: string): PersistedTask {
@@ -389,6 +526,7 @@ export class CoreTaskRuntime {
 export function createDefaultCoreTaskRuntimeDependencies(version: string): CoreTaskRuntimeDependencies {
   return {
     tmuxControl: new TmuxControlAdapter(),
+    directTerminal: new DirectTerminalControlAdapter(),
     createStructuredCodex: (callbacks) => new CodexAppServerAdapter(version, callbacks),
   }
 }

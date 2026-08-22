@@ -87,14 +87,14 @@ function createPreviewUpdateState(): UpdateState {
   if (previewPhase === 'available') {
     return {
       phase: 'available',
-      currentVersion: '0.5.7',
-      availableVersion: '0.5.10',
-      releaseName: 'Agent Console v0.5.10',
-      releaseNotes: '• Adds Claude Code and Antigravity CLI discovery.\n• Reads provider-aware local session summaries and status.\n• Keeps all existing Project and Agent data.',
-      releaseDate: '2026-08-12T00:00:00.000Z',
+      currentVersion: '0.5.10',
+      availableVersion: '0.6.4',
+      releaseName: 'Agent Console v0.6.4',
+      releaseNotes: '• Adds the paired Android Remote client.\n• Shows the full Category / Project / Agent tree and card details.\n• Adds verified live tmux viewing and command input.',
+      releaseDate: '2026-08-13T00:00:00.000Z',
       progress: null,
       lastCheckedAt: '2026-08-05T00:00:00.000Z',
-      message: 'Agent Console v0.5.10 is available.',
+      message: 'Agent Console v0.6.4 is available.',
       installationKind: 'appimage',
       canCheck: true,
       canDownload: true,
@@ -104,7 +104,7 @@ function createPreviewUpdateState(): UpdateState {
 
   return {
     phase: 'disabled',
-    currentVersion: '0.5.10-preview',
+    currentVersion: '0.6.4-preview',
     availableVersion: null,
     releaseName: null,
     releaseNotes: null,
@@ -122,7 +122,7 @@ function createPreviewUpdateState(): UpdateState {
 const previewUpdateState = createPreviewUpdateState()
 
 const previewCoreHealth: CoreHealth = {
-  appVersion: '0.5.10-preview',
+    appVersion: '0.6.5-preview',
   protocolVersion: CORE_PROTOCOL_VERSION,
   startedAt: new Date().toISOString(),
   pid: 0,
@@ -168,6 +168,13 @@ let previewRemoteSettings: RemoteSettingsState = {
 
 function runtimeAgent(agent: AgentConfig, index: number): RuntimeAgent {
   const status = previewStatuses[index % previewStatuses.length]
+  const previewSessionIds = [
+    '019fe14c-e23f-7000-8000-000000000601',
+    '019fe14c-e23f-7000-8000-000000000602',
+    '8800ced3-72c2-4078-a8af-9c124894410e',
+    '019fe14c-e23f-7000-8000-000000000603',
+  ]
+  const sessionId = isAiCliKind(agent.kind) ? previewSessionIds[index] ?? null : null
   const output: Record<AgentStatus, string> = {
     thinking: 'Comparing priorities across the current product roadmap…',
     running: 'Listening on http://127.0.0.1:4173',
@@ -180,6 +187,7 @@ function runtimeAgent(agent: AgentConfig, index: number): RuntimeAgent {
   }
   return {
     ...agent,
+    detectedPid: agent.pid ?? null,
     pid: agent.pid ?? null,
     cpu: status === 'thinking' ? 18.4 : status === 'running' ? 4.8 : 0.2,
     memory: 1.2 + index * 0.3,
@@ -197,6 +205,8 @@ function runtimeAgent(agent: AgentConfig, index: number): RuntimeAgent {
       lastCompletedResponse: ['Build verification completed and the requested updates are ready', 'The research comparison is complete with one recommended approach', 'The review completed with no blocking regressions remaining', 'The release package passed metadata and content verification', 'Sales briefing and follow-up list have been prepared', 'All checks completed; two items remain for review'][index] ?? 'Task completed',
       goal: index === 0 ? 'Complete the product roadmap and keep every validation check green' : '',
     } : null,
+    aiSessionId: sessionId,
+    recoverySessionId: sessionId,
   }
 }
 
@@ -287,7 +297,7 @@ const previewApi: AgentConsoleApi = {
     state: previewState,
     stateRevision: previewStateRevision,
     snapshot: previewSnapshot(),
-    appVersion: '0.5.10-preview',
+  appVersion: '0.6.4-preview',
     updateState: previewUpdateState,
     stateNotice: null,
     core: previewCoreHealth,
@@ -375,6 +385,7 @@ const previewApi: AgentConsoleApi = {
     return structuredClone(previewRemoteSettings)
   },
   remoteBeginPairing: async () => structuredClone(previewRemoteSettings),
+  remoteCopyPairingContent: async () => ({ copied: true }),
   remoteCancelPairing: async () => structuredClone(previewRemoteSettings),
   remoteDecidePairing: async () => structuredClone(previewRemoteSettings),
   remoteRevokeDevice: async () => structuredClone(previewRemoteSettings),

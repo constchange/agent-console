@@ -50,8 +50,39 @@ describe('localhost HTTP Gateway', () => {
     expect(await response.json()).toEqual({ ok: true })
     expect(received).toMatchObject({ method: 'GET', target: '/v1/dashboard' })
 
+    const frameResponse = await fetch(`http://127.0.0.1:${address.port}/v1/tasks/task-1/terminal-frame`, { headers: headers() })
+    expect(frameResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'GET', target: '/v1/tasks/task-1/terminal-frame' })
+
+    const transcriptResponse = await fetch(
+      `http://127.0.0.1:${address.port}/v1/agents/agent-1/history?limit=12&before=4096`,
+      { headers: headers() },
+    )
+    expect(transcriptResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'GET', target: '/v1/agents/agent-1/history?limit=12&before=4096' })
+
+    const historyBody = Buffer.from(JSON.stringify({ expectedTaskVersion: 1 }))
+    const historyResponse = await fetch(`http://127.0.0.1:${address.port}/v1/tasks/task-1/history-toggle`, {
+      method: 'POST',
+      headers: { ...headers(historyBody), 'content-type': 'application/json' },
+      body: historyBody,
+    })
+    expect(historyResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'POST', target: '/v1/tasks/task-1/history-toggle' })
+
+    const recoveryBody = Buffer.from('{}')
+    const recoveryResponse = await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/recover`, {
+      method: 'POST',
+      headers: { ...headers(recoveryBody), 'content-type': 'application/json' },
+      body: recoveryBody,
+    })
+    expect(recoveryResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'POST', target: '/v1/agents/agent-1/recover' })
+
     expect((await fetch(`http://127.0.0.1:${address.port}/v1/dashboard?unused=1`, { headers: headers() })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${address.port}/v1/events?unused=1`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?limit=21`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?before=1&before=2`, { headers: headers() })).status).toBe(404)
   })
 
   it('returns JSON authorization failure before flushing SSE headers', async () => {

@@ -21,7 +21,7 @@ import type {
   RemoteEventStreamPollResult,
 } from './remote-validation'
 
-export const CORE_PROTOCOL_VERSION = 6
+export const CORE_PROTOCOL_VERSION = 7
 export const CORE_MAX_MESSAGE_BYTES = 1024 * 1024
 export const CORE_EVENT_NOTIFICATION = 'core.event' as const
 
@@ -87,6 +87,7 @@ export const DESKTOP_CORE_METHODS = [
   'remote.control.enable',
   'remote.control.disable',
   'remote.pairing.begin',
+  'remote.pairing.copyContent',
   'remote.pairing.cancel',
   'remote.pairing.decide',
   'remote.device.revoke',
@@ -270,6 +271,10 @@ export interface CoreRemoteMethodMap {
   'remote.control.enable': { params: undefined; result: RemoteSettingsState }
   'remote.control.disable': { params: undefined; result: RemoteSettingsState }
   'remote.pairing.begin': { params: undefined; result: RemoteSettingsState }
+  'remote.pairing.copyContent': {
+    params: { pairingId: string }
+    result: { pairingId: string; content: string }
+  }
   'remote.pairing.cancel': { params: { pairingId: string }; result: RemoteSettingsState }
   'remote.pairing.decide': {
     params: { pairingId: string; approve: boolean }

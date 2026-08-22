@@ -18,6 +18,7 @@ const MAX_PAIRING_ATTEMPTS = 5
 interface PairingCandidate {
   deviceId: string
   ownerUserId: string
+  accessTokenHash: string
   deviceName: string
   publicJwk: P256PublicJwk
   fingerprint: string
@@ -32,6 +33,7 @@ interface PendingPairing {
   attempts: number
   seenNonces: Set<string>
   candidate: PairingCandidate | null
+  confirmed: boolean
   expiryTimer: NodeJS.Timeout
 }
 
@@ -41,6 +43,8 @@ export interface PairingQrPayload {
   workstationId: string
   secret: string
   gatewayBaseUrl: string
+  supabaseUrl: string
+  publishableKey: string
   expiresAt: string
   uri: string
 }
@@ -58,6 +62,14 @@ export interface PendingPairingView {
 export interface PairingClaimResult {
   pairingId: string
   status: 'waiting_for_desktop_confirmation'
+  expiresAt: string
+  sas: string
+  fingerprint: string
+}
+
+export interface PairingStatusResult {
+  pairingId: string
+  status: 'waiting_for_desktop_confirmation' | 'activating' | 'paired'
   expiresAt: string
   sas: string
   fingerprint: string
@@ -103,6 +115,12 @@ function computeSas(secret: Buffer, transcript: string): string {
   return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, '0')
 }
 
+function sameEncodedDigest(left: string, right: string): boolean {
+  const leftBytes = Buffer.from(left, 'base64url')
+  const rightBytes = Buffer.from(right, 'base64url')
+  return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes)
+}
+
 function validateGatewayBaseUrl(value: string): string {
   const url = new URL(value)
   const local = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname)
@@ -128,7 +146,11 @@ export class PairingService {
     return () => this.listeners.delete(listener)
   }
 
-  createPairing(gatewayBaseUrl: string, ttlMs = DEFAULT_PAIRING_TTL_MS): PairingQrPayload {
+  createPairing(
+    gatewayBaseUrl: string,
+    publicAuth: { supabaseUrl: string; publishableKey: string } = { supabaseUrl: '', publishableKey: '' },
+    ttlMs = DEFAULT_PAIRING_TTL_MS,
+  ): PairingQrPayload {
     this.sweep()
     const workstation = this.store.getWorkstation()
     const authState = this.tokenVerifier.getPublicState()
@@ -154,6 +176,7 @@ export class PairingService {
       attempts: 0,
       seenNonces: new Set(),
       candidate: null,
+      confirmed: false,
       expiryTimer,
     })
     this.emitChange()
@@ -164,6 +187,9 @@ export class PairingService {
       p: id,
       s: secretText,
       g: baseUrl,
+      ...(publicAuth.supabaseUrl && publicAuth.publishableKey
+        ? { u: publicAuth.supabaseUrl, k: publicAuth.publishableKey }
+        : {}),
     })
     return {
       version: 1,
@@ -171,6 +197,8 @@ export class PairingService {
       workstationId: workstation.id,
       secret: secretText,
       gatewayBaseUrl: baseUrl,
+      supabaseUrl: publicAuth.supabaseUrl,
+      publishableKey: publicAuth.publishableKey,
       expiresAt: new Date(expiresAtMs).toISOString(),
       uri: `agent-console://pair?${query.toString()}`,
     }
@@ -240,6 +268,10 @@ export class PairingService {
     const candidate: PairingCandidate = {
       deviceId: verified.envelope.headers.deviceId,
       ownerUserId: claims.userId,
+      // Keep only a pairing-secret-keyed digest. The bearer itself remains on
+      // the phone; subsequent status polls must use the credential that was
+      // provider-verified during the claim.
+      accessTokenHash: createHmac('sha256', pairing.secret).update(token, 'utf8').digest('base64url'),
       deviceName: safeDeviceName(body.deviceName),
       publicJwk: body.publicJwk,
       fingerprint,
@@ -265,7 +297,7 @@ export class PairingService {
 
   listPending(): PendingPairingView[] {
     this.sweep()
-    return [...this.pairings.values()].map((pairing) => ({
+    return [...this.pairings.values()].filter((pairing) => !pairing.confirmed).map((pairing) => ({
       pairingId: pairing.id,
       expiresAt: new Date(pairing.expiresAtMs).toISOString(),
       claimed: Boolean(pairing.candidate),
@@ -276,9 +308,51 @@ export class PairingService {
     }))
   }
 
+  status(envelopeInput: unknown, pairingIdValue: string): PairingStatusResult {
+    this.sweep()
+    try {
+      const pairing = this.requirePairing(requireUuid(pairingIdValue, 'Pairing ID'))
+      const candidate = pairing.candidate
+      if (!candidate) throw new Error('Pairing has not been claimed.')
+      const bearer = (envelopeInput as { headers?: { authorization?: unknown } })?.headers?.authorization
+      if (typeof bearer !== 'string') throw new Error('Pairing authorization is missing.')
+      // Polling authorization is bound into the device signature just like
+      // every other AC1 request. Require the same bearer credential that was
+      // provider-verified during the claim without repeating a network lookup.
+      const token = extractBearerToken(bearer)
+      const tokenHash = createHmac('sha256', pairing.secret).update(token, 'utf8').digest('base64url')
+      if (!sameEncodedDigest(tokenHash, candidate.accessTokenHash)) throw new Error('Pairing authorization changed.')
+      const verified = verifyDeviceRequest(envelopeInput, candidate.publicJwk, { now: this.now() })
+      if (pairing.seenNonces.has(verified.nonceHash)) {
+        throw new RemoteSecurityError(409, 'PAIRING_REPLAYED', 'Pairing request was already received.')
+      }
+      pairing.seenNonces.add(verified.nonceHash)
+      const workstation = this.store.getWorkstation()
+      if (!workstation
+        || verified.envelope.headers.workstationId !== workstation.id
+        || verified.envelope.headers.deviceId !== candidate.deviceId) {
+        throw new Error('Pairing identity does not match.')
+      }
+      const active = this.store.getDevice(candidate.deviceId)?.state === 'active'
+      return {
+        pairingId: pairing.id,
+        status: pairing.confirmed
+          ? active ? 'paired' : 'activating'
+          : 'waiting_for_desktop_confirmation',
+        expiresAt: new Date(pairing.expiresAtMs).toISOString(),
+        sas: candidate.sas,
+        fingerprint: candidate.fingerprint,
+      }
+    } catch (error) {
+      if (error instanceof RemoteSecurityError) throw error
+      throw new RemoteSecurityError(403, 'PAIRING_DENIED', 'Pairing request is not authorized.')
+    }
+  }
+
   confirm(pairingId: string, displayedSas: string): PairedDeviceRecord {
     this.sweep()
     const pairing = this.requirePairing(requireUuid(pairingId, 'Pairing ID'))
+    if (pairing.confirmed) throw new Error('Pairing was already confirmed.')
     const candidate = pairing.candidate
     if (!candidate || !/^\d{6}$/.test(displayedSas) || displayedSas !== candidate.sas) {
       throw new Error('Pairing confirmation code does not match the claimed device.')
@@ -328,7 +402,12 @@ export class PairingService {
       })
       return activated
     })
-    this.cancel(pairing.id)
+    clearTimeout(pairing.expiryTimer)
+    pairing.confirmed = true
+    pairing.expiresAtMs = this.now() + DEFAULT_PAIRING_TTL_MS
+    pairing.expiryTimer = setTimeout(() => this.cancel(pairing.id), DEFAULT_PAIRING_TTL_MS)
+    pairing.expiryTimer.unref()
+    this.emitChange()
     return device
   }
 

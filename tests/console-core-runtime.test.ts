@@ -65,6 +65,15 @@ describe('ConsoleCore structured runtime wiring', () => {
         inspect: vi.fn(async () => { throw new Error('not configured') }),
         sendMessage: vi.fn(),
         interrupt: vi.fn(),
+        toggleHistory: vi.fn(),
+        captureSafeOutput: vi.fn(async () => ''),
+      },
+      directTerminal: {
+        inspect: vi.fn(async () => { throw new Error('not configured') }),
+        sendMessage: vi.fn(),
+        interrupt: vi.fn(),
+        toggleHistory: vi.fn(),
+        captureSafeOutput: vi.fn(async () => ''),
       },
       createStructuredCodex: (callbacks) => {
         structured = new FakeStructured(callbacks)

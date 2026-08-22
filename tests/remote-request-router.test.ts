@@ -10,6 +10,7 @@ import type {
   RemoteAgentDetail,
   RemoteDashboard,
   RemoteEventsResult,
+  RemoteTaskMessageParams,
   RemoteTaskView,
 } from '../shared/remote-protocol'
 import type { RemotePublicAuthState } from '../shared/remote-validation'
@@ -60,26 +61,38 @@ function task(id = 'task-current', active = true, agentId = 'agent-1'): RemoteTa
 function dashboard(): RemoteDashboard {
   return {
     capturedAt: '2026-08-07T10:01:00.000Z',
+    groups: [{ id: 'group-1', name: 'Group', order: 0 }],
+    projects: [{ id: 'project-1', groupId: 'group-1', name: 'Project', emoji: 'P', color: '#123456', order: 0 }],
     agents: [{
       id: 'agent-1',
       projectId: 'project-1',
+      order: 0,
       name: 'Agent One',
+      kind: 'codex',
       emoji: 'A',
       color: '#123456',
       status: 'working',
+      pid: 4321,
+      sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       updatedAt: '2026-08-07T10:01:00.000Z',
+      createdAt: null, workingDirectory: '/workspace/one', goal: '', note: '', firstPrompt: '', latestPrompt: '', lastCompletedResponse: '',
       task: task(),
-      capabilities: { view: true, viewEvents: true, message: true, approve: true, interrupt: true },
+      capabilities: { view: true, viewEvents: true, terminal: true, recover: false, message: true, approve: true, interrupt: true },
     }, {
       id: 'agent-hidden',
       projectId: 'project-1',
+      order: 1,
       name: 'Hidden Agent',
+      kind: 'claude',
       emoji: 'H',
       color: '#654321',
       status: 'working',
+      pid: null,
+      sessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       updatedAt: '2026-08-07T10:01:00.000Z',
+      createdAt: null, workingDirectory: '/workspace/hidden', goal: '', note: '', firstPrompt: '', latestPrompt: '', lastCompletedResponse: '',
       task: null,
-      capabilities: { view: true, viewEvents: true, message: false, approve: false, interrupt: false },
+      capabilities: { view: true, viewEvents: true, terminal: false, recover: true, message: false, approve: false, interrupt: false },
     }],
     cursor: { streamId: 'source-stream', oldestAvailableSeq: 1, latestSeq: 10 },
   }
@@ -110,12 +123,29 @@ describe('CoreRemoteRequestRouter', () => {
     let resetEvents = false
     let cursorBatches = false
     let messageCalls = 0
+    let historyCalls = 0
+    let recoveryCalls = 0
+    let firstMessageParams: RemoteTaskMessageParams | null = null
     const actions: RemoteCoreActions = {
       dashboard,
       agent: (agentId): RemoteAgentDetail => ({
         agent: dashboard().agents.find((agent) => agent.id === agentId)!,
         approvals: [],
         cursor: dashboard().cursor,
+      }),
+      history: (agentId, before, limit) => ({
+        agentId,
+        provider: 'codex',
+        sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        capturedAt: '2026-08-07T10:05:00.000Z',
+        sourceBytes: 4096,
+        scannedBytes: before == null ? 1024 : 512,
+        entries: [{
+          id: 'history-12', role: 'user', text: `page size ${limit}`,
+          timestamp: '2026-08-07T10:00:00.000Z', truncated: false,
+        }],
+        nextBefore: before == null ? 3072 : null,
+        hasMore: before == null,
       }),
       task: (taskId) => task(taskId, taskId !== 'task-completed', taskId === 'task-hidden' ? 'agent-hidden' : 'agent-1'),
       events: (params): RemoteEventsResult => cursorBatches
@@ -151,28 +181,97 @@ describe('CoreRemoteRequestRouter', () => {
               createdAt: '2026-08-07T10:02:00.000Z',
             }],
           },
+      recoverAgent: (_agentId, effectGuard) => {
+        effectGuard()
+        recoveryCalls += 1
+        return { ok: true, action: 'recovery-started', message: 'Recovery started.' }
+      },
       message: (params, effectGuard) => {
         effectGuard()
+        firstMessageParams ??= params
         messageCalls += 1
         return { ok: true, requestId: params.requestId }
       },
+      toggleHistory: (_params, effectGuard) => {
+        effectGuard()
+        historyCalls += 1
+        return { ok: true }
+      },
       interrupt: () => ({ ok: true }),
       decideApproval: () => ({ ok: true }),
+      terminalFrame: (taskId) => ({
+        agentId: 'agent-1', taskId, capturedAt: '2026-08-07T10:05:00.000Z',
+        sequence: 1, columns: 80, rows: 24, content: 'live terminal',
+      }),
     }
     const authorization = new RemoteAuthorizationService(store, verifier)
     const pairing = new PairingService(store, verifier)
-    const router = new CoreRemoteRequestRouter(actions, authorization, pairing, new RemoteIdempotencyService(store))
+    const admittedAt = Date.now()
+    const router = new CoreRemoteRequestRouter(
+      actions,
+      authorization,
+      pairing,
+      new RemoteIdempotencyService(store),
+      () => admittedAt,
+    )
 
     const dashboardResponse = await router.handle(signedEnvelope({ privateKey: key.privateKey, workstationId, deviceId }))
     expect(dashboardResponse.status).toBe(200)
     expect((dashboardResponse.body as RemoteDashboard).agents).toHaveLength(1)
+    expect((dashboardResponse.body as RemoteDashboard).groups).toHaveLength(1)
+    expect((dashboardResponse.body as RemoteDashboard).projects).toHaveLength(1)
+    expect((dashboardResponse.body as RemoteDashboard).agents[0]).toMatchObject({
+      pid: 4321,
+      sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    })
+    expect(JSON.stringify(dashboardResponse.body)).not.toContain('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
     expect((dashboardResponse.body as RemoteDashboard).agents[0].capabilities).toEqual({
       view: true,
       viewEvents: true,
+      terminal: true,
+      recover: false,
       message: true,
       approve: false,
       interrupt: false,
     })
+
+    const terminalFrame = await router.handle(signedEnvelope({
+      privateKey: key.privateKey,
+      workstationId,
+      deviceId,
+      target: '/v1/tasks/task-current/terminal-frame',
+    }))
+    expect(terminalFrame).toMatchObject({ status: 200, body: { content: 'live terminal', agentId: 'agent-1' } })
+
+    const historyPage = await router.handle(signedEnvelope({
+      privateKey: key.privateKey,
+      workstationId,
+      deviceId,
+      target: '/v1/agents/agent-1/history?before=3072&limit=7',
+    }))
+    expect(historyPage).toMatchObject({
+      status: 200,
+      body: { agentId: 'agent-1', scannedBytes: 512, entries: [{ text: 'page size 7' }] },
+    })
+
+    const hiddenHistory = await router.handle(signedEnvelope({
+      privateKey: key.privateKey,
+      workstationId,
+      deviceId,
+      target: '/v1/agents/agent-hidden/history?limit=12',
+    }))
+    expect(hiddenHistory).toMatchObject({ status: 403, body: { error: { code: 'AGENT_PERMISSION_DENIED' } } })
+
+    const recovery = await router.handle(signedEnvelope({
+      privateKey: key.privateKey,
+      workstationId,
+      deviceId,
+      method: 'POST',
+      target: '/v1/agents/agent-1/recover',
+      body: Buffer.from('{}'),
+    }))
+    expect(recovery).toMatchObject({ status: 200, body: { action: 'recovery-started' } })
+    expect(recoveryCalls).toBe(1)
 
     const eventsResponse = await router.handle(signedEnvelope({
       privateKey: key.privateKey,
@@ -192,9 +291,16 @@ describe('CoreRemoteRequestRouter', () => {
       method: 'POST',
       target: '/v1/tasks/task-current/messages',
       requestId: messageRequestId,
+      // A valid signed request may be behind Core by up to the outer five-minute
+      // protocol tolerance. Its inner action lifetime must begin at admission.
+      timestampSeconds: Math.floor(admittedAt / 1_000) - 4 * 60,
       body: messageBody,
     })
     expect((await router.handle(messageEnvelope)).status).toBe(200)
+    expect(firstMessageParams).toMatchObject({
+      issuedAt: new Date(admittedAt).toISOString(),
+      expiresAt: new Date(admittedAt + 60_000).toISOString(),
+    })
     // An exact transport retry has a repeated signature nonce, but it may only
     // read the already-completed durable receipt.
     expect((await router.handle(messageEnvelope)).status).toBe(200)
@@ -252,22 +358,28 @@ describe('CoreRemoteRequestRouter', () => {
     let noncesBeforeLimitedRequest = -1
     for (let index = 1; index <= 6; index += 1) {
       if (index === 6) noncesBeforeLimitedRequest = store.countSeenNonces(deviceId)
+      const historyToggle = index === 1
       const response = await router.handle(signedEnvelope({
         privateKey: key.privateKey,
         workstationId,
         deviceId,
         method: 'POST',
-        target: '/v1/tasks/task-current/messages',
+        target: historyToggle
+          ? '/v1/tasks/task-current/history-toggle'
+          : '/v1/tasks/task-current/messages',
         requestId: `90000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-        body: messageBody,
+        body: historyToggle
+          ? Buffer.from(JSON.stringify({ expectedTaskVersion: 1 }))
+          : messageBody,
       }))
       authenticatedWriteStatuses.push(response.status)
     }
-    // The five earlier write candidates plus these first five consume the
+    // The recovery and five earlier write candidates plus these first four consume the
     // verified device's 10/minute Core budget. Header-only impostors at the
     // HTTP layer cannot reserve this bucket.
-    expect(authenticatedWriteStatuses).toEqual([200, 200, 200, 200, 200, 429])
-    expect(messageCalls).toBe(6)
+    expect(authenticatedWriteStatuses).toEqual([200, 200, 200, 200, 429, 429])
+    expect(historyCalls).toBe(1)
+    expect(messageCalls).toBe(4)
     expect(store.countSeenNonces(deviceId)).toBe(noncesBeforeLimitedRequest)
 
     cursorBatches = true

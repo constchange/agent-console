@@ -15,6 +15,7 @@ const actions = {
   enable: vi.fn(async () => undefined),
   disable: vi.fn(async () => undefined),
   beginPairing: vi.fn(async () => undefined),
+  copyPairingContent: vi.fn(async () => true),
   cancelPairing: vi.fn(async () => undefined),
   decidePairing: vi.fn(async () => undefined),
   revokeDevice: vi.fn(async () => undefined),
@@ -119,6 +120,26 @@ describe('Mobile Remote desktop settings', () => {
     expect(markup).toContain('Revoke')
     expect(markup).toContain('Product Planner')
     expect(markup).toContain('aria-label="Product Planner: Approve"')
+  })
+
+  it('offers a paste fallback without putting the one-time pairing secret in renderer markup', () => {
+    const markup = render(state({
+      phase: 'ready',
+      gateway: { enabled: true, localAddress: '127.0.0.1:43127', publicBaseUrl: 'https://remote.example.invalid', gatewayPid: 4321, tunnelActive: true, lastReachableAt: '2026-08-07T01:00:00.000Z' },
+      pairing: {
+        pairingId: '22222222-2222-4222-8222-222222222222',
+        stage: 'showing-code',
+        qrDataUrl: 'data:image/png;base64,QQ==',
+        sas: '',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        candidateDeviceName: null,
+      },
+      capabilities: { canRegister: false, canSignIn: false, canEnable: false, canPair: true, canRunDoctor: true, canRemoveWorkstation: false },
+    }), 'zh-CN')
+
+    expect(markup).toContain('复制一次性配对内容')
+    expect(markup).toContain('包含配对密钥')
+    expect(markup).not.toContain('agent-console://pair')
   })
 
   it('fails closed when secure Linux storage is unavailable', () => {

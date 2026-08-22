@@ -14,10 +14,11 @@ Environment=XDG_CONFIG_HOME=%t/agent-console-gateway/config
 Environment=XDG_CACHE_HOME=%t/agent-console-gateway/cache
 Environment=DISPLAY=
 Environment=WAYLAND_DISPLAY=
-RuntimeDirectory=agent-console-gateway
+RuntimeDirectory=agent-console/gateway agent-console-gateway
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ExecCondition=/usr/bin/test -x "@@APP_EXECUTABLE@@"
-ExecCondition=/usr/bin/test -r "@@GATEWAY_SOCKET@@"
+ExecStartPre=/bin/sh -c "attempt=0; while [ \"$$attempt\" -lt 300 ]; do /usr/bin/test -S \"$$1\" && exit 0; attempt=$$((attempt + 1)); /usr/bin/sleep 0.1; done; exit 1" wait-for-core "@@GATEWAY_SOCKET@@"
 ExecStartPre=/usr/bin/install -d -m 0700 %t/agent-console-gateway/home %t/agent-console-gateway/config %t/agent-console-gateway/cache
 ExecStart="@@APP_EXECUTABLE@@" --disable-gpu --ozone-platform=headless --remote-gateway "--remote-gateway-socket=@@GATEWAY_SOCKET@@"
 Restart=on-failure
@@ -39,12 +40,12 @@ ProtectSystem=strict
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
-RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RemoveIPC=yes
-InaccessiblePaths=@@DESKTOP_CORE_SOCKET@@
+BindReadOnlyPaths="@@GATEWAY_SOCKET_DIRECTORY@@"
+InaccessiblePaths=-"@@DESKTOP_CORE_SOCKET@@"
 @@APPLICATION_READ_ONLY_LINE@@
 
 [Install]

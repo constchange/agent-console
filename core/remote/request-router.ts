@@ -2,13 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { CORE_RPC_ERROR, CoreRpcException } from '../../shared/core-protocol'
 import type {
   RemoteAgentDetail,
+  RemoteAgentHistoryPage,
+  RemoteAgentRecoveryResult,
   RemoteApprovalDecisionParams,
   RemoteDashboard,
   RemoteEventsParams,
   RemoteEventsResult,
+  RemoteTaskHistoryToggleParams,
   RemoteTaskInterruptParams,
   RemoteTaskMessageParams,
   RemoteTaskView,
+  RemoteTerminalFrame,
 } from '../../shared/remote-protocol'
 import {
   REMOTE_MAX_MESSAGE_BYTES,
@@ -63,11 +67,15 @@ class AuthenticatedRateLimiter {
 export interface RemoteCoreActions {
   dashboard(): Promise<RemoteDashboard> | RemoteDashboard
   agent(agentId: string): Promise<RemoteAgentDetail> | RemoteAgentDetail
+  history(agentId: string, before: number | null, limit: number): Promise<RemoteAgentHistoryPage> | RemoteAgentHistoryPage
   task(taskId: string): Promise<RemoteTaskView> | RemoteTaskView
   events(params: RemoteEventsParams): Promise<RemoteEventsResult> | RemoteEventsResult
+  recoverAgent(agentId: string, effectGuard: () => void): Promise<RemoteAgentRecoveryResult> | RemoteAgentRecoveryResult
   message(params: RemoteTaskMessageParams, effectGuard: () => void): Promise<unknown> | unknown
+  toggleHistory(params: RemoteTaskHistoryToggleParams, effectGuard: () => void): Promise<unknown> | unknown
   interrupt(params: RemoteTaskInterruptParams, effectGuard: () => void): Promise<unknown> | unknown
   decideApproval(params: RemoteApprovalDecisionParams, effectGuard: () => void): Promise<unknown> | unknown
+  terminalFrame(taskId: string): Promise<RemoteTerminalFrame> | RemoteTerminalFrame
 }
 
 export interface CoreRemoteStreamOpenResult {
@@ -157,8 +165,33 @@ function eventsParams(target: string): RemoteEventsParams {
   return { afterSeq, limit, ...(taskId ? { taskId } : {}), ...(streamId ? { streamId } : {}) }
 }
 
-function writeTimestamps(authorized: AuthorizedRemoteRequest): { issuedAt: string; expiresAt: string } {
-  const issued = authorized.verified.timestampSeconds * 1_000
+function historyParams(target: string): { before: number | null; limit: number } {
+  const query = queryParams(target)
+  const allowed = new Set(['before', 'limit'])
+  if ([...query.keys()].some((key) => !allowed.has(key))) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History query is invalid.')
+  }
+  const beforeText = query.get('before')
+  const limitText = query.get('limit')
+  if (beforeText != null && !/^\d{1,16}$/.test(beforeText)
+    || limitText != null && !/^\d{1,2}$/.test(limitText)) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History cursor is invalid.')
+  }
+  const before = beforeText == null ? null : Number(beforeText)
+  const limit = limitText == null ? 12 : Number(limitText)
+  if (before != null && (!Number.isSafeInteger(before) || before < 0)
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History cursor is invalid.')
+  }
+  return { before, limit }
+}
+
+function writeTimestamps(admittedAt: number): { issuedAt: string; expiresAt: string } {
+  // Authorization has already authenticated the client timestamp, enforced the
+  // outer clock-skew window, and claimed the one-time nonce. Start the narrower
+  // action-queue lifetime when Core admits that verified request so an allowed
+  // clock offset cannot make the action expire before it reaches the adapter.
+  const issued = admittedAt
   return { issuedAt: new Date(issued).toISOString(), expiresAt: new Date(issued + 60_000).toISOString() }
 }
 
@@ -186,7 +219,8 @@ function publicFailure(error: unknown): RemoteDispatchResponse {
 
 function isIdempotentWriteRoute(method: string, path: string): boolean {
   if (method !== 'POST') return false
-  return /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|interrupt)$/.test(path)
+  return /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|history-toggle|interrupt)$/.test(path)
+    || /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/recover$/.test(path)
     || /^\/v1\/approvals\/[a-zA-Z0-9_.:-]{1,160}\/decision$/.test(path)
 }
 
@@ -209,11 +243,19 @@ export class CoreRemoteRequestRouter {
     const path = target.pathname
     let releaseCapacity: () => void = () => undefined
     try {
-      if (target.search && path !== '/v1/events') {
+      const historyPath = /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/history$/.test(path)
+      if (target.search && path !== '/v1/events' && !historyPath) {
         throw new RemoteSecurityError(400, 'INVALID_QUERY', 'This Gateway route does not accept query parameters.')
       }
       if (envelope.method === 'POST' && /^\/v1\/pairings\/[0-9a-f-]{36}\/claim$/i.test(path)) {
         return { status: 202, body: await this.pairing.claim(envelope) }
+      }
+      const pairingStatusMatch = /^\/v1\/pairings\/([0-9a-f-]{36})\/status$/i.exec(path)
+      if (envelope.method === 'GET' && pairingStatusMatch) {
+        if (!this.authenticatedLimiter.take(`pairing-status:${envelope.headers.deviceId}`, 120, this.now())) {
+          throw new RemoteSecurityError(429, 'TOO_MANY_REQUESTS', 'Pairing status request limit was reached.')
+        }
+        return { status: 200, body: this.pairing.status(envelope, pairingStatusMatch[1]) }
       }
       const authorized = await this.authorization.authorize({
         envelope,
@@ -229,6 +271,31 @@ export class CoreRemoteRequestRouter {
       if (envelope.method === 'GET' && agentMatch) {
         this.authorization.requirePermission(authorized, 'view', agentMatch[1])
         return { status: 200, body: this.filterAgentDetail(await this.actions.agent(agentMatch[1]), authorized) }
+      }
+      const agentHistoryMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/history$/.exec(path)
+      if (envelope.method === 'GET' && agentHistoryMatch) {
+        const agentId = agentHistoryMatch[1]
+        this.authorization.requirePermission(authorized, 'view', agentId)
+        const params = historyParams(envelope.target)
+        return { status: 200, body: await this.actions.history(agentId, params.before, params.limit) }
+      }
+      const recoverAgentMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/recover$/.exec(path)
+      if (envelope.method === 'POST' && recoverAgentMatch) {
+        const agentId = recoverAgentMatch[1]
+        this.authorization.requirePermission(authorized, 'message', agentId)
+        parseJsonBody(envelope, [])
+        return await this.executeWrite(
+          authorized,
+          'message',
+          agentId,
+          (guard) => this.actions.recoverAgent(agentId, guard),
+        )
+      }
+      const terminalFrameMatch = /^\/v1\/tasks\/([a-zA-Z0-9_.:-]{1,160})\/terminal-frame$/.exec(path)
+      if (envelope.method === 'GET' && terminalFrameMatch) {
+        const task = await this.actions.task(terminalFrameMatch[1])
+        this.authorization.requirePermission(authorized, 'view', task.agentId)
+        return { status: 200, body: await this.actions.terminalFrame(task.id) }
       }
       const taskMatch = /^\/v1\/tasks\/([a-zA-Z0-9_.:-]{1,160})$/.exec(path)
       if (envelope.method === 'GET' && taskMatch) {
@@ -247,12 +314,26 @@ export class CoreRemoteRequestRouter {
         const params: RemoteTaskMessageParams = {
           requestId: authorized.verified.envelope.headers.requestId,
           actor: { userId: authorized.claims.userId, deviceId: authorized.device.id },
-          ...writeTimestamps(authorized),
+          ...writeTimestamps(this.now()),
           taskId: task.id,
           expectedTaskVersion: positiveVersion(body.expectedTaskVersion),
           message: safeMessage(body.message),
         }
         return await this.executeWrite(authorized, 'message', task.agentId, (guard) => this.actions.message(params, guard))
+      }
+      const historyToggleMatch = /^\/v1\/tasks\/([a-zA-Z0-9_.:-]{1,160})\/history-toggle$/.exec(path)
+      if (envelope.method === 'POST' && historyToggleMatch) {
+        const task = await this.actions.task(historyToggleMatch[1])
+        this.authorization.requirePermission(authorized, 'message', task.agentId)
+        const body = parseJsonBody(envelope, ['expectedTaskVersion'])
+        const params: RemoteTaskHistoryToggleParams = {
+          requestId: authorized.verified.envelope.headers.requestId,
+          actor: { userId: authorized.claims.userId, deviceId: authorized.device.id },
+          ...writeTimestamps(this.now()),
+          taskId: task.id,
+          expectedTaskVersion: positiveVersion(body.expectedTaskVersion),
+        }
+        return await this.executeWrite(authorized, 'message', task.agentId, (guard) => this.actions.toggleHistory(params, guard))
       }
       const interruptMatch = /^\/v1\/tasks\/([a-zA-Z0-9_.:-]{1,160})\/interrupt$/.exec(path)
       if (envelope.method === 'POST' && interruptMatch) {
@@ -262,7 +343,7 @@ export class CoreRemoteRequestRouter {
         const params: RemoteTaskInterruptParams = {
           requestId: authorized.verified.envelope.headers.requestId,
           actor: { userId: authorized.claims.userId, deviceId: authorized.device.id },
-          ...writeTimestamps(authorized),
+          ...writeTimestamps(this.now()),
           taskId: task.id,
           expectedTaskVersion: positiveVersion(body.expectedTaskVersion),
         }
@@ -280,7 +361,7 @@ export class CoreRemoteRequestRouter {
         const params: RemoteApprovalDecisionParams = {
           requestId: authorized.verified.envelope.headers.requestId,
           actor: { userId: authorized.claims.userId, deviceId: authorized.device.id },
-          ...writeTimestamps(authorized),
+          ...writeTimestamps(this.now()),
           taskId,
           expectedTaskVersion: positiveVersion(body.expectedTaskVersion),
           approvalId: approvalMatch[1],
@@ -491,22 +572,30 @@ export class CoreRemoteRequestRouter {
   }
 
   private filterDashboard(dashboard: RemoteDashboard, authorized: AuthorizedRemoteRequest): RemoteDashboard {
+    const agents = dashboard.agents.flatMap((agent) => {
+      const grant = this.authorization.grantFor(authorized, agent.id)
+      if (!grant?.canView) return []
+      return [{
+        ...agent,
+        capabilities: {
+          view: true,
+          viewEvents: true,
+          terminal: agent.capabilities.terminal,
+          recover: agent.capabilities.recover && grant.canMessage,
+          message: agent.capabilities.message && grant.canMessage,
+          approve: agent.capabilities.approve && grant.canApprove,
+          interrupt: agent.capabilities.interrupt && grant.canInterrupt,
+        },
+      }]
+    })
+    const projectIds = new Set(agents.map((agent) => agent.projectId))
+    const projects = dashboard.projects.filter((project) => projectIds.has(project.id))
+    const groupIds = new Set(projects.map((project) => project.groupId))
     return {
       ...dashboard,
-      agents: dashboard.agents.flatMap((agent) => {
-        const grant = this.authorization.grantFor(authorized, agent.id)
-        if (!grant?.canView) return []
-        return [{
-          ...agent,
-          capabilities: {
-            view: true,
-            viewEvents: true,
-            message: agent.capabilities.message && grant.canMessage,
-            approve: agent.capabilities.approve && grant.canApprove,
-            interrupt: agent.capabilities.interrupt && grant.canInterrupt,
-          },
-        }]
-      }),
+      groups: dashboard.groups.filter((group) => groupIds.has(group.id)),
+      projects,
+      agents,
     }
   }
 
@@ -520,6 +609,8 @@ export class CoreRemoteRequestRouter {
         capabilities: {
           view: true,
           viewEvents: true,
+          terminal: detail.agent.capabilities.terminal,
+          recover: detail.agent.capabilities.recover && grant.canMessage,
           message: detail.agent.capabilities.message && grant.canMessage,
           approve: detail.agent.capabilities.approve && grant.canApprove,
           interrupt: detail.agent.capabilities.interrupt && grant.canInterrupt,

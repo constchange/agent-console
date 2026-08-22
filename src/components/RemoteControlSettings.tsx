@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CircleAlert,
   CloudCog,
+  Copy,
   KeyRound,
   Laptop,
   LoaderCircle,
@@ -41,6 +42,7 @@ type RemoteActionName =
   | 'enable'
   | 'disable'
   | 'pairing'
+  | 'pairing-copy'
   | 'pairing-decision'
   | 'device'
   | 'permission'
@@ -58,6 +60,7 @@ interface RemoteActions {
   enable: () => Promise<void>
   disable: () => Promise<void>
   beginPairing: () => Promise<void>
+  copyPairingContent: (pairingId: string) => Promise<boolean>
   cancelPairing: (pairingId: string) => Promise<void>
   decidePairing: (pairingId: string, approve: boolean) => Promise<void>
   revokeDevice: (deviceId: string) => Promise<void>
@@ -139,8 +142,10 @@ function CheckRow({ check }: { check: RemoteServiceCheck }) {
 
 function PairingPanel({ pairing, busy, actions }: { pairing: RemotePairingView; busy: boolean; actions: RemoteActions }) {
   const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
   const seconds = Math.max(0, Math.floor((new Date(pairing.expiresAt).getTime() - Date.now()) / 1_000))
   const minutes = Math.ceil(seconds / 60)
+  useEffect(() => setCopied(false), [pairing.pairingId])
   return (
     <div className="remote-pairing" aria-live="polite">
       <div className="remote-pairing__qr">
@@ -153,6 +158,20 @@ function PairingPanel({ pairing, busy, actions }: { pairing: RemotePairingView; 
         <p>{t(minutes === 1 ? 'This code works once and expires in about {{count}} minute.' : 'This code works once and expires in about {{count}} minutes.', { count: minutes })}</p>
         <span className="remote-sas" aria-label={t('Safety code {{code}}', { code: pairing.sas.split('').join(' ') })}>{pairing.sas}</span>
         {pairing.candidateDeviceName && <small>{t('Phone requesting access: {{name}}. Make sure the same six digits appear on the phone.', { name: pairing.candidateDeviceName })}</small>}
+        {pairing.stage === 'showing-code' && (
+          <div className="remote-pairing__fallback">
+            <small>{t('If scanning is unavailable, copy the one-time pairing content (including the pairing key) and paste it on the phone. It expires with this QR code.')}</small>
+            <button
+              type="button"
+              className="action-button"
+              disabled={busy}
+              onClick={() => void actions.copyPairingContent(pairing.pairingId).then(setCopied)}
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+              {t(copied ? 'Pairing content copied' : 'Copy one-time pairing content')}
+            </button>
+          </div>
+        )}
         <div className="remote-inline-actions">
           {pairing.stage === 'awaiting-computer-confirmation' && (
             <>
@@ -342,7 +361,7 @@ export function RemoteControlSettingsView({ state, busyAction, error, actions }:
             </div>
           </Section>
 
-          <Section icon={<ShieldCheck size={17} />} title={t('Agent permissions')} description={t('New Agents are hidden from phones. Events are redacted summaries, never terminal output.')}>
+          <Section icon={<ShieldCheck size={17} />} title={t('Agent permissions')} description={t('New Agents are hidden from phones. Live tmux frames require explicit view permission and a verified AI CLI binding.')}>
             {state.agents.length === 0
               ? <div className="remote-empty"><ShieldCheck size={21} /><div><strong>{t('No Agent permissions yet')}</strong><small>{t('Add an Agent to a Project before allowing phone access.')}</small></div></div>
               : <div className="remote-permission-table">
@@ -432,6 +451,20 @@ export function RemoteControlSettings({ api: providedApi }: { api?: AgentConsole
     enable: () => run('enable', () => api.remoteEnable()),
     disable: () => run('disable', () => api.remoteDisable()),
     beginPairing: () => run('pairing', () => api.remoteBeginPairing()),
+    copyPairingContent: async (pairingId) => {
+      if (busyAction) return false
+      setBusyAction('pairing-copy')
+      setError(null)
+      try {
+        await api.remoteCopyPairingContent(pairingId)
+        return true
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason))
+        return false
+      } finally {
+        setBusyAction(null)
+      }
+    },
     cancelPairing: (pairingId) => run('pairing', () => api.remoteCancelPairing(pairingId)),
     decidePairing: (pairingId, approve) => run('pairing-decision', () => api.remoteDecidePairing({ pairingId, approve })),
     revokeDevice: (deviceId) => run('device', () => api.remoteRevokeDevice(deviceId)),

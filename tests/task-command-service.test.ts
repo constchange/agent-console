@@ -18,6 +18,7 @@ async function fixture(adapterOverrides: Partial<TaskActionAdapter> = {}) {
   const adapter: TaskActionAdapter = {
     message: vi.fn(async () => ({ ok: true })),
     interrupt: vi.fn(async () => ({ ok: true })),
+    toggleHistory: vi.fn(async () => ({ ok: true })),
     decideApproval: vi.fn(async () => ({ ok: true })),
     ...adapterOverrides,
   }
@@ -53,11 +54,9 @@ describe('TaskCommandService', () => {
     ledger.close()
   })
 
-  it('rejects stale, expired and control-character messages before adapter effects', async () => {
+  it('rejects stale interrupts plus expired and control-character messages before adapter effects', async () => {
     const { ledger, task, adapter, service } = await fixture()
-    await expect(service.message({
-      ...envelope(task.id, 2), message: 'stale',
-    })).rejects.toMatchObject({ code: CORE_RPC_ERROR.STALE_TASK })
+    await expect(service.interrupt(envelope(task.id, 2))).rejects.toMatchObject({ code: CORE_RPC_ERROR.STALE_TASK })
     expect(() => service.message({
       ...envelope(task.id), issuedAt: 'invalid', expiresAt: 'invalid', message: 'bad time',
     })).toThrow(expect.objectContaining({ code: CORE_RPC_ERROR.INVALID_PARAMS }))
@@ -65,6 +64,35 @@ describe('TaskCommandService', () => {
       ...envelope(task.id), message: 'bad\u0007message',
     })).toThrow(expect.objectContaining({ code: CORE_RPC_ERROR.INVALID_PARAMS }))
     expect(adapter.message).not.toHaveBeenCalled()
+    ledger.close()
+  })
+
+  it('accepts a stale status version for a terminal message after revalidating the live adapter', async () => {
+    const { ledger, task, adapter, service } = await fixture()
+    ledger.transitionTask({
+      taskId: task.id,
+      status: 'completed',
+      summary: 'The previous turn completed.',
+      active: true,
+    })
+    await expect(service.message({
+      ...envelope(task.id, task.version, 'stale-message'),
+      message: 'Start the next turn.',
+    })).resolves.toMatchObject({ ok: true, duplicate: false, taskVersion: 3 })
+    expect(adapter.message).toHaveBeenCalledOnce()
+    expect(ledger.getTask(task.id)).toMatchObject({ status: 'running', active: true, version: 3 })
+    ledger.close()
+  })
+
+  it('toggles terminal history exactly once without changing task status or version', async () => {
+    const { ledger, task, adapter, service } = await fixture()
+    const request = envelope(task.id, task.version, 'history-request-1')
+    const first = await service.toggleHistory(request)
+    const duplicate = await service.toggleHistory(request)
+    expect(first).toMatchObject({ ok: true, action: 'history_toggled', duplicate: false, taskVersion: task.version })
+    expect(duplicate).toMatchObject({ ok: true, action: 'history_toggled', duplicate: true, taskVersion: task.version })
+    expect(adapter.toggleHistory).toHaveBeenCalledOnce()
+    expect(ledger.getTask(task.id)).toMatchObject({ status: task.status, active: true, version: task.version })
     ledger.close()
   })
 

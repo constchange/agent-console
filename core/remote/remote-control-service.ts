@@ -43,6 +43,11 @@ export interface PairingDisplay {
   qrDataUrl: string
 }
 
+interface StoredPairingDisplay extends PairingDisplay {
+  /** One-time secret-bearing URI. Never include this in a public status DTO. */
+  clipboardContent: string
+}
+
 export interface PendingPairingDisplay extends PendingPairingView {
   /** Present only while the one-time Core-generated QR remains valid. */
   qrDataUrl: string | null
@@ -75,11 +80,14 @@ function deviceView(store: RemoteStore, device: PairedDeviceRecord): RemoteDevic
 }
 
 /**
- * Desktop-facing composition root. Its return values contain no Supabase
- * access/refresh token, pairing secret, private key or raw public JWK.
+ * Desktop-facing composition root. Its public status return values contain no
+ * Supabase access/refresh token, pairing secret, private key or raw public JWK.
+ * The sole exception is pairingClipboardContent(), a narrow desktop-only path
+ * used by trusted Electron main to write an active one-time URI to the OS
+ * clipboard without exposing it to renderer state.
  */
 export class RemoteControlService {
-  private readonly pairingDisplays = new Map<string, PairingDisplay>()
+  private readonly pairingDisplays = new Map<string, StoredPairingDisplay>()
   private readonly listeners = new Set<RemoteControlListener>()
   private readonly unsubscribeAuth: () => void
   private readonly unsubscribePairing: () => void
@@ -226,10 +234,13 @@ export class RemoteControlService {
     return this.publishStatus()
   }
 
-  async beginPairing(gatewayBaseUrl: string): Promise<PairingDisplay> {
-    const pairing = this.pairing.createPairing(gatewayBaseUrl)
+  async beginPairing(
+    gatewayBaseUrl: string,
+    publicAuth?: { supabaseUrl: string; publishableKey: string },
+  ): Promise<PairingDisplay> {
+    const pairing = this.pairing.createPairing(gatewayBaseUrl, publicAuth)
     try {
-      const display: PairingDisplay = {
+      const display: StoredPairingDisplay = {
         pairingId: pairing.pairingId,
         workstationId: pairing.workstationId,
         expiresAt: pairing.expiresAt,
@@ -239,14 +250,29 @@ export class RemoteControlService {
           margin: 2,
           width: 320,
         }),
+        clipboardContent: pairing.uri,
       }
       this.pairingDisplays.set(display.pairingId, display)
       this.emitChange()
-      return display
+      return {
+        pairingId: display.pairingId,
+        workstationId: display.workstationId,
+        expiresAt: display.expiresAt,
+        qrDataUrl: display.qrDataUrl,
+      }
     } catch (error) {
       this.pairing.cancel(pairing.pairingId)
       throw error
     }
+  }
+
+  pairingClipboardContent(pairingId: string): string {
+    const pending = this.pairing.listPending().find((item) => item.pairingId === pairingId)
+    const display = this.pairingDisplays.get(pairingId)
+    if (!pending || pending.claimed || !display) {
+      throw new Error('The one-time pairing content is no longer available.')
+    }
+    return display.clipboardContent
   }
 
   cancelPairing(pairingId: string): RemoteControlStatus {

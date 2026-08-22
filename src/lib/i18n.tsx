@@ -123,6 +123,10 @@ const ZH_CN: Record<string, string> = {
   'Edit Agent': '编辑 Agent',
   'Created': '创建时间',
   'Working folder': '运行文件夹',
+  'Codex UUID': 'Codex UUID',
+  'Claude session ID': 'Claude 会话 ID',
+  'Antigravity conversation ID': 'Antigravity 对话 ID',
+  'Session ID': '会话 ID',
   'First command': '第一条命令',
   'Latest command': '最近一条命令',
   'Last completed response': '最近完成任务的回复',
@@ -346,7 +350,7 @@ const ZH_CN: Record<string, string> = {
   'Keep': '保留',
   'Revoke now': '立即撤销',
   'Agent permissions': 'Agent 权限',
-  'New Agents are hidden from phones. Events are redacted summaries, never terminal output.': '新 Agent 默认不会显示在手机上。事件只提供脱敏摘要，绝不包含终端原文。',
+  'New Agents are hidden from phones. Live tmux frames require explicit view permission and a verified AI CLI binding.': '新 Agent 默认不会显示在手机上。实时 tmux 画面需要明确授予查看权限，并通过 AI CLI 身份绑定复核。',
   'No Agent permissions yet': '尚无 Agent 权限',
   'Add an Agent to a Project before allowing phone access.': '请先把 Agent 添加到项目，再允许手机访问。',
   'Status': '状态',
@@ -374,6 +378,9 @@ const ZH_CN: Record<string, string> = {
   'This code works once and expires in about {{count}} minutes.': '此代码仅可使用一次，大约 {{count}} 分钟后失效。',
   'Safety code {{code}}': '安全码 {{code}}',
   'Phone requesting access: {{name}}. Make sure the same six digits appear on the phone.': '请求访问的手机：{{name}}。请确认手机上显示相同的六位数字。',
+  'If scanning is unavailable, copy the one-time pairing content (including the pairing key) and paste it on the phone. It expires with this QR code.': '如果无法扫码，请复制一次性配对内容（其中包含配对密钥），再粘贴到手机端。它会与此二维码同时失效。',
+  'Copy one-time pairing content': '复制一次性配对内容',
+  'Pairing content copied': '配对内容已复制',
   'Reject': '拒绝',
   'Confirm phone': '确认手机',
   'Cancel pairing': '取消配对',
@@ -627,12 +634,30 @@ function localizedMessage(source: string, language: UiLanguage, t: I18n['t']): s
   if (match) return `${match[1]} 的终端已打开，但暂时无法自动聚焦`
   match = source.match(/^The (.+) process is running, but Agent Console could not identify its exact terminal window\.$/)
   if (match) return `${match[1]} 进程正在运行，但 Agent Console 无法准确识别它的终端窗口。`
+  match = source.match(/^The (.+) tmux session is already attached, but Agent Console could not identify its exact terminal window\. No second terminal was opened\.$/)
+  if (match) return `${match[1]} 的 tmux 会话已经附加到终端，但 Agent Console 无法准确识别对应窗口；没有打开第二个终端。`
+  match = source.match(/^Agent Console could not safely determine whether (.+) already has an attached tmux terminal\. No second terminal was opened\.$/)
+  if (match) return `Agent Console 无法安全确认 ${match[1]} 是否已有附加的 tmux 终端；没有打开第二个终端。`
   match = source.match(/^(.+) does not use tmux$/)
   if (match) return `${match[1]} 不使用 tmux`
   match = source.match(/^(.+) is already running$/)
   if (match) return `${match[1]} 已在运行`
   match = source.match(/^(.+) started$/)
   if (match) return `${match[1]} 已启动`
+  match = source.match(/^(.+) is resuming its saved (Codex|Claude|Antigravity) session\.$/)
+  if (match) return `${match[1]} 正在恢复已保存的 ${match[2]} 会话。`
+  match = source.match(/^(.+) opened the (Codex|Claude) history picker because no unique saved conversation could be identified\.$/)
+  if (match) return `未能为 ${match[1]} 唯一确定历史会话，已打开 ${match[2]} 历史选择器。`
+  match = source.match(/^(.+) was restarted in its existing tmux session\.$/)
+  if (match) return `${match[1]} 已在原有 tmux 会话中重新启动。`
+  match = source.match(/^(.+) has an empty tmux shell, but no unique saved AI conversation or launch command could be found\.$/)
+  if (match) return `${match[1]} 当前只有空的 tmux shell，但未找到唯一可信的 AI 历史会话或启动命令。`
+  match = source.match(/^(.+) has no tmux session, and no unique saved AI conversation or launch command could be found\.$/)
+  if (match) return `${match[1]} 的 tmux 会话不存在，并且未找到唯一可信的 AI 历史会话或启动命令。`
+  match = source.match(/^(.+) changed while recovery was being prepared\. Nothing was replaced; click again after the current command settles\.$/)
+  if (match) return `${match[1]} 在准备恢复时发生了变化；没有替换任何进程，请等待当前命令稳定后再点击一次。`
+  match = source.match(/^(Codex|Claude|Antigravity) is not installed, so its saved session cannot be resumed\.$/)
+  if (match) return `系统尚未安装 ${match[1]}，无法恢复已保存的会话。`
   match = source.match(/^(.+) is ready for the desktop terminal\.$/)
   if (match) return `${match[1]} 已可以在桌面终端中打开。`
   match = source.match(/^(.+) service is active\.$/)

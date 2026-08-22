@@ -402,6 +402,29 @@ export class RemoteDesktopController {
 
   beginPairing(): Promise<RemoteSettingsState> { return this.call('remote.pairing.begin') }
 
+  async pairingClipboardContent(value: unknown): Promise<string> {
+    const pairingId = identifier(value, 'Pairing ID', true)
+    const result = exactRecord(
+      await this.core.request<unknown>('remote.pairing.copyContent', { pairingId }, 10_000),
+      ['pairingId', 'content'],
+      'Pairing clipboard response',
+    )
+    if (identifier(result.pairingId, 'Pairing ID', true) !== pairingId) {
+      throw new Error('Pairing clipboard response does not match the requested pairing.')
+    }
+    const content = text(result.content, 'Pairing content', 12_000)
+    let parsed: URL
+    try {
+      parsed = new URL(content)
+    } catch {
+      throw new Error('Pairing content is invalid.')
+    }
+    if (parsed.protocol !== 'agent-console:' || parsed.hostname !== 'pair' || parsed.pathname !== '') {
+      throw new Error('Pairing content is invalid.')
+    }
+    return content
+  }
+
   cancelPairing(value: unknown): Promise<RemoteSettingsState> {
     return this.call('remote.pairing.cancel', { pairingId: identifier(value, 'Pairing ID', true) })
   }

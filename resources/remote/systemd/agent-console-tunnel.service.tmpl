@@ -40,11 +40,11 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RemoveIPC=yes
-BindReadOnlyPaths=@@REMOTE_ENV_FILE@@
-BindReadOnlyPaths=@@SSH_KEY_PATH@@
-BindReadOnlyPaths=@@SSH_PUBLIC_KEY_PATH@@
-BindReadOnlyPaths=@@KNOWN_HOSTS_PATH@@
-BindReadOnlyPaths=@@REMOTE_RUNTIME_PATH@@
+BindReadOnlyPaths="@@REMOTE_ENV_FILE@@"
+BindReadOnlyPaths="@@SSH_KEY_PATH@@"
+BindReadOnlyPaths="@@SSH_PUBLIC_KEY_PATH@@"
+BindReadOnlyPaths="@@KNOWN_HOSTS_PATH@@"
+BindReadOnlyPaths="@@REMOTE_RUNTIME_PATH@@"
 @@APPLICATION_READ_ONLY_LINE@@
 
 [Install]

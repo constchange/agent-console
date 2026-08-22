@@ -38,7 +38,11 @@ async function main() {
     knownHostsPath: knownHosts,
   })
   invariant(gatewayUnit.includes('IPAddressDeny=any') && gatewayUnit.includes('IPAddressAllow=localhost'), 'Gateway unit is not locked to localhost')
-  invariant(gatewayUnit.includes(`InaccessiblePaths=${desktopSocket}`), 'Gateway unit can see the desktop Core socket')
+  invariant(gatewayUnit.includes(`BindReadOnlyPaths="${path.dirname(gatewaySocket)}"`), 'Gateway unit cannot see its private Core socket through ProtectHome')
+  invariant(gatewayUnit.includes(`InaccessiblePaths=-"${desktopSocket}"`), 'Gateway unit can see the desktop Core socket')
+  invariant(gatewayUnit.includes('RuntimeDirectory=agent-console/gateway agent-console-gateway'), 'Gateway socket directory is not created before mount isolation')
+  invariant(gatewayUnit.includes('/usr/bin/test -S \"$$1\"'), 'Gateway unit does not wait for Core readiness')
+  invariant(!gatewayUnit.includes('RestrictNamespaces=yes'), 'Gateway unit blocks the Electron Chromium sandbox')
   invariant(!tunnelUnit.includes('IPAddressDeny=any'), 'Tunnel unit cannot reach the VPS')
   const gatewayPath = path.join(temporaryDirectory, 'agent-console-gateway.service')
   const tunnelPath = path.join(temporaryDirectory, 'agent-console-tunnel.service')
@@ -52,8 +56,8 @@ async function main() {
     gatewayUnit.includes(' --disable-gpu --ozone-platform=headless --remote-gateway '),
     'Rendered Gateway unit does not use the headless Electron flags',
   )
-  invariant(tunnelUnit.includes(`BindReadOnlyPaths=${environmentFile}`), 'Tunnel sandbox cannot read remote.env')
-  invariant(tunnelUnit.includes(`BindReadOnlyPaths=${sshPublicKey}`), 'Tunnel sandbox cannot read the SSH public key')
+  invariant(tunnelUnit.includes(`BindReadOnlyPaths="${environmentFile}"`), 'Tunnel sandbox cannot read remote.env')
+  invariant(tunnelUnit.includes(`BindReadOnlyPaths="${sshPublicKey}"`), 'Tunnel sandbox cannot read the SSH public key')
   await execFileAsync(process.execPath, ['--check', path.join(root, 'resources', 'remote', 'cli', 'agent-console-remote.mjs')])
   for (const script of [
     path.join(root, 'resources', 'remote', 'bin', 'agent-console-remote'),
@@ -77,8 +81,10 @@ async function main() {
   invariant(installer.indexOf("nginx -t -c \"$staged_nginx\"") < transactionStart, 'Nginx staged validation is not preflighted')
   invariant(uninstaller.includes('trap finish 0') && uninstaller.includes('snapshot_path "$deployment_file" metadata'), 'VPS uninstaller is not transactional')
   invariant(staticGatewayUnit.includes('--disable-gpu --ozone-platform=headless --remote-gateway'), 'Static Gateway unit lacks headless Electron flags')
-  invariant(staticTunnelUnit.includes('BindReadOnlyPaths=@@REMOTE_ENV_FILE@@'), 'Static Tunnel unit cannot read remote.env')
-  invariant(staticTunnelUnit.includes('BindReadOnlyPaths=@@SSH_PUBLIC_KEY_PATH@@'), 'Static Tunnel unit cannot read the SSH public key')
+  invariant(staticGatewayUnit.includes('BindReadOnlyPaths="@@GATEWAY_SOCKET_DIRECTORY@@"'), 'Static Gateway unit hides its private Core socket')
+  invariant(staticGatewayUnit.includes('InaccessiblePaths=-"@@DESKTOP_CORE_SOCKET@@"'), 'Static Gateway unit does not keep the desktop Core socket inaccessible')
+  invariant(staticTunnelUnit.includes('BindReadOnlyPaths="@@REMOTE_ENV_FILE@@"'), 'Static Tunnel unit cannot read remote.env')
+  invariant(staticTunnelUnit.includes('BindReadOnlyPaths="@@SSH_PUBLIC_KEY_PATH@@"'), 'Static Tunnel unit cannot read the SSH public key')
   invariant(nginxTemplate.includes('limit_req_zone $binary_remote_addr'), 'Nginx edge has no source-IP request limiter')
   invariant(nginxTemplate.includes('limit_conn_zone $binary_remote_addr'), 'Nginx edge has no source-IP connection limiter')
   invariant(nginxTemplate.includes('proxy_request_buffering on;'), 'Nginx edge does not buffer request bodies before the tunnel')

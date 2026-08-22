@@ -11,6 +11,7 @@ import type {
   StartCodexTaskOptions,
 } from '../core/adapters/codex-app-server'
 import type { TmuxProcessIdentity } from '../core/adapters/tmux-control'
+import type { DirectTerminalIdentity } from '../core/adapters/direct-terminal-control'
 import { TaskLedger } from '../core/services/task-ledger'
 import type { ActionResult, RuntimeAgent, RuntimeSnapshot } from '../shared/types'
 
@@ -115,13 +116,35 @@ function fixture() {
     foregroundPid: 900, foregroundStartTime: '100', command: 'codex',
   }
   let structured!: FakeStructured
+  let directIdentity: DirectTerminalIdentity = {
+    pid: 900,
+    startTime: '100',
+    command: 'codex',
+    commandLineHash: 'direct-command-hash',
+    terminal: '/dev/pts/7',
+    workingDirectory: '/tmp/project',
+    windowId: '0xabc',
+  }
   const sendMessage = vi.fn(async () => ({ ok: true, action: 'message', message: 'ok' }))
   const interrupt = vi.fn(async () => ({ ok: true, action: 'interrupt', message: 'ok' }))
+  const toggleHistory = vi.fn(async () => ({ ok: true, action: 'history-toggled', message: 'ok' }))
+  const sendDirectMessage = vi.fn(async () => ({ ok: true, action: 'message', message: 'ok' }))
+  const interruptDirect = vi.fn(async () => ({ ok: true, action: 'interrupt', message: 'ok' }))
+  const toggleDirectHistory = vi.fn(async () => ({ ok: true, action: 'history-toggled', message: 'ok' }))
   const dependencies: CoreTaskRuntimeDependencies = {
     tmuxControl: {
       inspect: vi.fn(async () => ({ ...identity })),
       sendMessage,
       interrupt,
+      toggleHistory,
+      captureSafeOutput: vi.fn(async () => 'line one\nline two'),
+    },
+    directTerminal: {
+      inspect: vi.fn(async () => ({ ...directIdentity })),
+      sendMessage: sendDirectMessage,
+      interrupt: interruptDirect,
+      toggleHistory: toggleDirectHistory,
+      captureSafeOutput: vi.fn(async () => 'verified direct terminal\nstatus: running'),
     },
     createStructuredCodex: (callbacks) => {
       structured = new FakeStructured(callbacks)
@@ -142,7 +165,12 @@ function fixture() {
     desktop,
     sendMessage,
     interrupt,
+    toggleHistory,
+    sendDirectMessage,
+    interruptDirect,
+    toggleDirectHistory,
     replaceProcess: () => { identity = { ...identity, foregroundPid: 901, foregroundStartTime: '101' } },
+    replaceDirectProcess: () => { directIdentity = { ...directIdentity, pid: 901, startTime: '101' } },
   }
 }
 
@@ -152,7 +180,8 @@ describe('CoreTaskRuntime', () => {
     await context.runtime.reconcileSnapshot(snapshot())
     const first = context.ledger.getActiveTaskForAgent('agent-1')!
     expect(first.adapter).toBe('tmux-compatibility')
-    expect(context.runtime.canAct(first)).toBe(false)
+    expect(context.runtime.canAct(first)).toBe(true)
+    expect(context.runtime.canViewTerminal(first)).toBe(true)
     expect(first).not.toHaveProperty('pid')
     expect(first).not.toHaveProperty('session')
 
@@ -166,16 +195,48 @@ describe('CoreTaskRuntime', () => {
     context.ledger.close()
   })
 
-  it('keeps observed tmux tasks read-only over the remote action adapter', async () => {
+  it('allows a verified tmux AI CLI binding to expose a safe frame and receive remote input', async () => {
     const context = fixture()
-    const task = context.ledger.createTask({
-      agentId: 'agent-1', adapter: 'tmux-compatibility', status: 'running', summary: 'running',
-    }).task
+    await context.runtime.reconcileSnapshot(snapshot())
+    const task = context.ledger.getActiveTaskForAgent('agent-1')!
     const adapters = context.runtime.actionAdapters()
-    expect(adapters['tmux-compatibility']).toBeUndefined()
-    expect(context.runtime.canAct(task)).toBe(false)
-    expect(context.sendMessage).not.toHaveBeenCalled()
-    expect(context.interrupt).not.toHaveBeenCalled()
+    expect(adapters['tmux-compatibility']).toBeDefined()
+    expect(context.runtime.canAct(task)).toBe(true)
+    await expect(context.runtime.terminalFrame(task)).resolves.toMatchObject({
+      agentId: 'agent-1', taskId: task.id, sequence: 1, content: 'line one\nline two',
+    })
+    await expect(adapters['tmux-compatibility']!.message({ task, message: 'Continue.' })).resolves.toEqual({ ok: true })
+    await expect(adapters['tmux-compatibility']!.toggleHistory({ task })).resolves.toEqual({ ok: true })
+    expect(context.sendMessage).toHaveBeenCalled()
+    expect(context.toggleHistory).toHaveBeenCalledWith('codex-main', expect.objectContaining({ paneId: '%1' }))
+    context.ledger.close()
+  })
+
+  it('allows a verified direct AI CLI window to receive remote input without tmux', async () => {
+    const context = fixture()
+    const directAgent = agent({ kind: 'antigravity', command: 'agy', processName: 'agy', tmuxSession: '' })
+    await context.runtime.reconcileSnapshot({
+      ...snapshot(directAgent),
+      capabilities: { ...snapshot(directAgent).capabilities, wmctrl: true, xdotool: true },
+    })
+    const task = context.ledger.getActiveTaskForAgent('agent-1')!
+    expect(task.adapter).toBe('process-monitor')
+    expect(context.runtime.canAct(task)).toBe(true)
+    expect(context.runtime.canViewTerminal(task)).toBe(true)
+    await expect(context.runtime.terminalFrame(task)).resolves.toMatchObject({
+      agentId: 'agent-1', taskId: task.id, content: 'verified direct terminal\nstatus: running',
+    })
+    await expect(context.runtime.actionAdapters()['process-monitor']!.message({
+      task,
+      message: '继续处理。',
+    })).resolves.toEqual({ ok: true })
+    expect(context.sendDirectMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'agent-1', kind: 'antigravity' }),
+      expect.objectContaining({ windowId: '0xabc' }),
+      '继续处理。',
+    )
+    await expect(context.runtime.actionAdapters()['process-monitor']!.toggleHistory({ task })).resolves.toEqual({ ok: true })
+    expect(context.toggleDirectHistory).toHaveBeenCalled()
     context.ledger.close()
   })
 

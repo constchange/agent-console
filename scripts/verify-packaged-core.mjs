@@ -230,8 +230,11 @@ async function assertRemoteResources(archivePath, packageKind) {
     fs.readFile(path.join(remoteRoot, 'vps', 'uninstall.sh'), 'utf8'),
   ])
   invariant(gatewayTemplate.includes('--disable-gpu --ozone-platform=headless --remote-gateway'), `${packageKind} Gateway template is not headless`)
-  invariant(tunnelTemplate.includes('BindReadOnlyPaths=@@REMOTE_ENV_FILE@@'), `${packageKind} Tunnel template hides remote.env from tunnel-run`)
-  invariant(tunnelTemplate.includes('BindReadOnlyPaths=@@SSH_PUBLIC_KEY_PATH@@'), `${packageKind} Tunnel template hides the SSH public key`)
+  invariant(gatewayTemplate.includes('BindReadOnlyPaths="@@GATEWAY_SOCKET_DIRECTORY@@"')
+    && gatewayTemplate.includes('InaccessiblePaths=-"@@DESKTOP_CORE_SOCKET@@"'), `${packageKind} Gateway template does not isolate the two Core sockets`)
+  invariant(!gatewayTemplate.includes('RestrictNamespaces=yes'), `${packageKind} Gateway template blocks the Electron Chromium sandbox`)
+  invariant(tunnelTemplate.includes('BindReadOnlyPaths="@@REMOTE_ENV_FILE@@"'), `${packageKind} Tunnel template hides remote.env from tunnel-run`)
+  invariant(tunnelTemplate.includes('BindReadOnlyPaths="@@SSH_PUBLIC_KEY_PATH@@"'), `${packageKind} Tunnel template hides the SSH public key`)
   invariant(nginxTemplate.includes('limit_req_zone $binary_remote_addr')
     && nginxTemplate.includes('limit_conn_zone $binary_remote_addr')
     && nginxTemplate.includes('proxy_request_buffering on;'), `${packageKind} Nginx template lacks source-IP/slow-body edge controls`)
@@ -279,6 +282,7 @@ async function assertDebRuntimeDependencies(controlDirectory) {
   const depends = unfolded.match(/^Depends:\s*(.+)$/mu)?.[1] ?? ''
   const dependencyNames = new Set(depends.split(',').map((entry) => entry.trim().split(/[ (|]/u)[0]).filter(Boolean))
   invariant(dependencyNames.has('wmctrl'), 'deb does not install the required exact-window focus helper')
+  invariant(dependencyNames.has('xdotool'), 'deb does not install the required direct-terminal input helper')
   for (const baseline of ['libgtk-3-0', 'libnss3', 'xdg-utils', 'libsecret-1-0']) {
     invariant(dependencyNames.has(baseline), `deb lost required Electron runtime dependency ${baseline}`)
   }

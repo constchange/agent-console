@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import type { Dirent } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -6,6 +7,9 @@ import type { CodexSessionSummary } from '../../shared/types'
 
 const HEAD_BYTES = 2 * 1024 * 1024
 const TAIL_BYTES = 4 * 1024 * 1024
+const METADATA_BYTES = 256 * 1024
+const MAX_SESSION_FILES = 10_000
+const SESSION_ID_PATTERN = /^[a-f0-9-]{16,64}$/i
 const SYNTHETIC_CONTEXT_BLOCK = /<(environment_context|permissions|permissions_instructions|collaboration_mode|apps_instructions|plugins_instructions|skills_instructions|system-reminder)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi
 
 interface CachedInspection {
@@ -17,6 +21,7 @@ interface CachedInspection {
 interface SummaryPart {
   threadId: string | null
   createdAt: string | null
+  workingDirectory: string
   firstPrompt: string
   latestPrompt: string
   lastCompletedResponse: string
@@ -38,6 +43,14 @@ export interface CodexSessionInspectorOptions {
   procRoot?: string
   sessionRoots?: string[]
   goalDatabasePath?: string
+  stateDatabasePath?: string
+}
+
+interface OpenSessionCandidate {
+  path: string
+  modifiedAt: number
+  threadId: string | null
+  subagent: boolean
 }
 
 function objectValue(value: unknown): Record<string, unknown> | null {
@@ -66,6 +79,40 @@ function messageText(payload: Record<string, unknown>): string {
   }).join(' '))
 }
 
+function validSessionId(value: unknown): string | null {
+  return typeof value === 'string' && SESSION_ID_PATTERN.test(value)
+    ? value.toLowerCase()
+    : null
+}
+
+function argumentThreadId(args: string): string | null {
+  for (const name of ['session-id', 'thread-id', 'conversation-id']) {
+    const match = args.match(new RegExp(`(?:^|\\s)--${name}(?:=|\\s+)([a-f0-9-]{16,64})(?=\\s|$)`, 'i'))
+    const sessionId = validSessionId(match?.[1])
+    if (sessionId) return sessionId
+  }
+  // Both `codex resume <id>` and `codex exec resume <id>` retain the exact
+  // provider thread identifier in argv. Flags such as `--all` deliberately do
+  // not match because they have not selected one conversation yet.
+  const resume = args.match(/(?:^|\s)resume(?:\s+--[a-z0-9-]+(?:=[^\s]+)?)*\s+([a-f0-9-]{16,64})(?=\s|$)/i)
+  return validSessionId(resume?.[1])
+}
+
+function emptyRuntime(threadId: string | null, workingDirectory = ''): CodexRuntimeSession {
+  return {
+    summary: {
+      createdAt: null,
+      workingDirectory,
+      firstPrompt: '',
+      latestPrompt: '',
+      lastCompletedResponse: '',
+      goal: '',
+    },
+    threadId,
+    taskActive: null,
+  }
+}
+
 function firstCharacters(value: string, count: number): string {
   return Array.from(value).slice(0, count).join('')
 }
@@ -78,6 +125,7 @@ function summarizeLines(value: string): SummaryPart {
   const summary: SummaryPart = {
     threadId: null,
     createdAt: null,
+    workingDirectory: '',
     firstPrompt: '',
     latestPrompt: '',
     lastCompletedResponse: '',
@@ -102,7 +150,10 @@ function summarizeLines(value: string): SummaryPart {
         const threadId = typeof payload.id === 'string'
           ? payload.id
           : typeof payload.session_id === 'string' ? payload.session_id : null
-        if (threadId && /^[a-f0-9-]{16,64}$/i.test(threadId)) summary.threadId = threadId
+        summary.threadId = validSessionId(threadId)
+      }
+      if (!summary.workingDirectory && typeof payload.cwd === 'string') {
+        summary.workingDirectory = payload.cwd
       }
       if (!summary.createdAt) {
         const timestamp = typeof payload.timestamp === 'string'
@@ -128,6 +179,25 @@ function summarizeLines(value: string): SummaryPart {
         }
         continue
       }
+      if (payload.type === 'user_message') {
+        const text = typeof payload.message === 'string'
+          ? normalizedText(payload.message)
+          : messageText(payload)
+        if (text) {
+          if (!summary.firstPrompt) summary.firstPrompt = text
+          summary.latestPrompt = text
+        }
+        continue
+      }
+      if (payload.type === 'agent_message') {
+        const text = typeof payload.message === 'string'
+          ? normalizedText(payload.message)
+          : messageText(payload)
+        if (text && (payload.phase === 'final_answer' || !summary.lastFinalResponse)) {
+          summary.lastFinalResponse = text
+        }
+        continue
+      }
     }
 
     if (record.type !== 'response_item' || payload.type !== 'message') continue
@@ -147,6 +217,7 @@ function mergeParts(head: SummaryPart, tail: SummaryPart): CodexRuntimeSession {
   return {
     summary: {
       createdAt: head.createdAt ?? tail.createdAt,
+      workingDirectory: head.workingDirectory || tail.workingDirectory,
       firstPrompt: firstCharacters(head.firstPrompt || tail.firstPrompt, 50),
       latestPrompt: firstCharacters(tail.latestPrompt || head.latestPrompt, 50),
       lastCompletedResponse: lastCharacters(
@@ -171,7 +242,9 @@ export class CodexSessionInspector {
   private readonly procRoot: string
   private readonly sessionRoots: string[]
   private readonly goalDatabasePath: string
+  private readonly stateDatabasePath: string
   private readonly cache = new Map<string, CachedInspection>()
+  private readonly sessionPathCache = new Map<string, string>()
   private goalDatabase: DatabaseSync | null = null
 
   constructor(options: CodexSessionInspectorOptions = {}) {
@@ -184,6 +257,7 @@ export class CodexSessionInspector {
       path.join(codexHome, 'archived_sessions'),
     ]).map((root) => path.resolve(root))
     this.goalDatabasePath = path.resolve(options.goalDatabasePath ?? path.join(codexHome, 'goals_1.sqlite'))
+    this.stateDatabasePath = path.resolve(options.stateDatabasePath ?? path.join(codexHome, 'state_5.sqlite'))
   }
 
   async inspect(pid: number): Promise<CodexSessionSummary | null> {
@@ -191,17 +265,49 @@ export class CodexSessionInspector {
     return runtime ? { ...runtime.summary } : null
   }
 
-  async inspectRuntime(pid: number): Promise<CodexRuntimeSession | null> {
+  async inspectRuntime(
+    processInfo: number | { pid: number; args?: string; cwd?: string },
+  ): Promise<CodexRuntimeSession | null> {
+    const pid = typeof processInfo === 'number' ? processInfo : processInfo.pid
     if (!Number.isSafeInteger(pid) || pid <= 0) return null
-    const sessionPath = await this.findOpenSession(pid)
-    if (!sessionPath) return null
+    const args = typeof processInfo === 'number' ? '' : processInfo.args ?? ''
+    const workingDirectory = typeof processInfo === 'number' ? '' : processInfo.cwd ?? ''
+    const argumentId = argumentThreadId(args)
+    const sessionPath = await this.findOpenSession(pid, argumentId)
+      ?? (argumentId ? await this.findSessionById(argumentId) : null)
+    if (!sessionPath) return argumentId ? emptyRuntime(argumentId, workingDirectory) : null
+    return this.inspectFile(sessionPath, argumentId, workingDirectory)
+  }
+
+  async inspectSession(threadIdValue: string): Promise<CodexRuntimeSession | null> {
+    const threadId = validSessionId(threadIdValue)
+    if (!threadId) return null
+    const sessionPath = await this.findSessionById(threadId)
+    if (!sessionPath) return emptyRuntime(threadId)
+    return this.inspectFile(sessionPath, threadId)
+  }
+
+  /** Resolves only files beneath the provider-owned Codex session roots. */
+  async historyFile(threadIdValue: string): Promise<string | null> {
+    const threadId = validSessionId(threadIdValue)
+    return threadId ? this.findSessionById(threadId) : null
+  }
+
+  private async inspectFile(
+    sessionPath: string,
+    expectedThreadId: string | null = null,
+    workingDirectory = '',
+  ): Promise<CodexRuntimeSession | null> {
 
     try {
       const stats = await fs.stat(sessionPath)
       if (!stats.isFile()) return null
       const cached = this.cache.get(sessionPath)
       if (cached && cached.size === stats.size && cached.modifiedAt === stats.mtimeMs) {
-        return this.withCurrentGoal(cached.value)
+        const value = structuredClone(cached.value)
+        value.threadId ??= expectedThreadId
+        value.summary.workingDirectory ||= workingDirectory
+        return this.withCurrentGoal(value)
       }
 
       const handle = await fs.open(sessionPath, 'r')
@@ -211,6 +317,7 @@ export class CodexSessionInspector {
           headSummary = {
             threadId: cached.value.threadId,
             createdAt: cached.value.summary.createdAt,
+            workingDirectory: cached.value.summary.workingDirectory ?? '',
             firstPrompt: cached.value.summary.firstPrompt,
             latestPrompt: cached.value.summary.latestPrompt,
             lastCompletedResponse: cached.value.summary.lastCompletedResponse,
@@ -241,6 +348,8 @@ export class CodexSessionInspector {
         }
 
         const value = mergeParts(headSummary, summarizeLines(tailText))
+        value.threadId ??= expectedThreadId
+        value.summary.workingDirectory ||= workingDirectory
         this.cache.set(sessionPath, { size: stats.size, modifiedAt: stats.mtimeMs, value })
         while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!)
         return this.withCurrentGoal(value)
@@ -281,7 +390,7 @@ export class CodexSessionInspector {
     }
   }
 
-  private async findOpenSession(pid: number): Promise<string | null> {
+  private async findOpenSession(pid: number, preferredThreadId: string | null): Promise<string | null> {
     const descriptorDirectory = path.join(this.procRoot, String(pid), 'fd')
     let descriptors: string[]
     try {
@@ -290,7 +399,7 @@ export class CodexSessionInspector {
       return null
     }
 
-    const candidates: Array<{ path: string; modifiedAt: number }> = []
+    const candidates: OpenSessionCandidate[] = []
     await Promise.all(descriptors.map(async (descriptor) => {
       try {
         const descriptorPath = path.join(descriptorDirectory, descriptor)
@@ -299,11 +408,117 @@ export class CodexSessionInspector {
         const candidate = path.resolve(path.isAbsolute(target) ? target : path.join(descriptorDirectory, target))
         if (path.extname(candidate) !== '.jsonl' || !this.sessionRoots.some((root) => isInside(candidate, root))) return
         const stats = await fs.stat(candidate)
-        if (stats.isFile()) candidates.push({ path: candidate, modifiedAt: stats.mtimeMs })
+        if (!stats.isFile()) return
+        const metadata = await this.sessionMetadata(candidate)
+        candidates.push({
+          path: candidate,
+          modifiedAt: stats.mtimeMs,
+          threadId: metadata.threadId,
+          subagent: metadata.subagent,
+        })
       } catch {
         // File descriptors may close while a process scan is running.
       }
     }))
-    return candidates.sort((a, b) => b.modifiedAt - a.modifiedAt)[0]?.path ?? null
+    return candidates.sort((left, right) => {
+      const leftExact = preferredThreadId && left.threadId === preferredThreadId ? 1 : 0
+      const rightExact = preferredThreadId && right.threadId === preferredThreadId ? 1 : 0
+      return rightExact - leftExact
+        || Number(left.subagent) - Number(right.subagent)
+        || right.modifiedAt - left.modifiedAt
+    })[0]?.path ?? null
+  }
+
+  private async sessionMetadata(filePath: string): Promise<{ threadId: string | null; subagent: boolean }> {
+    let handle: fs.FileHandle | null = null
+    try {
+      handle = await fs.open(filePath, 'r')
+      const stats = await handle.stat()
+      const buffer = Buffer.alloc(Math.min(METADATA_BYTES, stats.size))
+      await handle.read(buffer, 0, buffer.length, 0)
+      for (const line of buffer.toString('utf8').split('\n')) {
+        if (!line.trim()) continue
+        const record = objectValue(JSON.parse(line))
+        const payload = objectValue(record?.payload)
+        if (record?.type !== 'session_meta' || !payload) continue
+        return {
+          threadId: validSessionId(payload.id) ?? validSessionId(payload.session_id),
+          subagent: payload.thread_source === 'subagent'
+            || typeof payload.agent_path === 'string'
+            || Boolean(objectValue(payload.source)?.subagent),
+        }
+      }
+    } catch {
+      // A rollout may rotate between descriptor enumeration and metadata read.
+    } finally {
+      await handle?.close().catch(() => undefined)
+    }
+    return { threadId: null, subagent: false }
+  }
+
+  private async findSessionById(threadId: string): Promise<string | null> {
+    const cached = this.sessionPathCache.get(threadId)
+    if (cached && await this.isApprovedSessionFile(cached)) return cached
+    this.sessionPathCache.delete(threadId)
+
+    let database: DatabaseSync | null = null
+    try {
+      database = new DatabaseSync(this.stateDatabasePath, { readOnly: true })
+      const row = database.prepare(
+        'SELECT rollout_path AS rolloutPath FROM threads WHERE id = ? LIMIT 1',
+      ).get(threadId) as { rolloutPath?: unknown } | undefined
+      if (typeof row?.rolloutPath === 'string') {
+        const candidate = path.resolve(row.rolloutPath)
+        if (await this.isApprovedSessionFile(candidate)) {
+          this.sessionPathCache.set(threadId, candidate)
+          return candidate
+        }
+      }
+    } catch {
+      // Older Codex versions may not expose the compact thread index.
+    } finally {
+      try {
+        database?.close()
+      } catch {
+        // Codex may replace its state database during an upgrade.
+      }
+    }
+
+    const directories = [...this.sessionRoots]
+    let inspected = 0
+    while (directories.length > 0 && inspected < MAX_SESSION_FILES) {
+      const directory = directories.pop()!
+      let entries: Dirent[]
+      try {
+        entries = await fs.readdir(directory, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        const candidate = path.join(directory, entry.name)
+        if (entry.isDirectory()) {
+          directories.push(candidate)
+          continue
+        }
+        if (!entry.isFile()) continue
+        inspected += 1
+        if (entry.name === `${threadId}.jsonl` || entry.name.endsWith(`-${threadId}.jsonl`)) {
+          this.sessionPathCache.set(threadId, candidate)
+          return candidate
+        }
+        if (inspected >= MAX_SESSION_FILES) break
+      }
+    }
+    return null
+  }
+
+  private async isApprovedSessionFile(candidate: string): Promise<boolean> {
+    if (path.extname(candidate) !== '.jsonl'
+      || !this.sessionRoots.some((root) => isInside(candidate, root))) return false
+    try {
+      return (await fs.stat(candidate)).isFile()
+    } catch {
+      return false
+    }
   }
 }

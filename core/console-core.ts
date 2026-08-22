@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   CORE_PROTOCOL_VERSION,
   CORE_RPC_ERROR,
@@ -12,8 +13,10 @@ import {
   type CorePreparedProject,
   type CoreRequestContext,
 } from '../shared/core-protocol'
-import type { ActionResult, AgentConfig, CoreHealth, RuntimeSnapshot } from '../shared/types'
+import type { ActionResult, AgentConfig, CoreHealth, RuntimeAgent, RuntimeSnapshot } from '../shared/types'
 import type {
+  RemoteAgentHistoryPage,
+  RemoteAgentRecoveryResult,
   RemoteCapabilities,
   RemoteEventsParams,
 } from '../shared/remote-protocol'
@@ -27,6 +30,7 @@ import {
   remoteTaskView,
 } from './remote-projection'
 import { ProcessMonitor } from './services/process-monitor'
+import { SessionRecoveryResolver } from './services/session-recovery-resolver'
 import { SessionManager } from './services/session-manager'
 import { StateStore, stateRevision } from './services/state-store'
 import { commandExists, SystemManager } from './services/system-manager'
@@ -50,6 +54,7 @@ export interface ConsoleCoreOptions {
   selectSnapshotAdapter?: SnapshotTaskAdapterSelector
   runtime?: CoreTaskRuntimeDependencies
   remote?: CoreRemoteRuntimeOptions
+  sessionRecovery?: Pick<SessionRecoveryResolver, 'resolve'>
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -71,6 +76,7 @@ export class ConsoleCore {
   private readonly store: StateStore
   private readonly system = new SystemManager()
   private readonly sessions = new SessionManager()
+  private readonly sessionRecovery: Pick<SessionRecoveryResolver, 'resolve'>
   private readonly monitor: ProcessMonitor
   private ledger: TaskLedger | null = null
   private commands: TaskCommandService | null = null
@@ -90,7 +96,12 @@ export class ConsoleCore {
     private readonly options: ConsoleCoreOptions = {},
   ) {
     this.store = new StateStore(userDataPath)
-    this.monitor = new ProcessMonitor(() => this.store.current, this.system)
+    this.monitor = new ProcessMonitor(
+      () => this.store.current,
+      this.system,
+      (agentId) => this.ledger?.getSessionRecoveryBinding(agentId) ?? null,
+    )
+    this.sessionRecovery = options.sessionRecovery ?? new SessionRecoveryResolver()
   }
 
   setDesktopEventPublisher(publisher: DesktopEventPublisher): void {
@@ -145,15 +156,24 @@ export class ConsoleCore {
       actions: {
         dashboard: () => this.remoteDashboard(),
         agent: (agentId) => this.remoteAgent(agentId),
+        history: (agentId, before, limit) => this.remoteHistory(agentId, before, limit),
         task: (taskId) => {
           const task = this.requireLedger().getTask(taskId)
           if (!task) throw new CoreRpcException(CORE_RPC_ERROR.NOT_FOUND, 'Task not found.')
           return remoteTaskView(task)
         },
         events: (params) => this.remoteEvents(params),
+        recoverAgent: (agentId, effectGuard) => this.recoverRemoteAgent(agentId, effectGuard),
         message: (params, effectGuard) => this.requireCommands().message(params, effectGuard),
+        toggleHistory: (params, effectGuard) => this.requireCommands().toggleHistory(params, effectGuard),
         interrupt: (params, effectGuard) => this.requireCommands().interrupt(params, effectGuard),
         decideApproval: (params, effectGuard) => this.requireCommands().decideApproval(params, effectGuard),
+        terminalFrame: (taskId) => {
+          const task = this.requireLedger().getTask(taskId)
+          if (!task) throw new CoreRpcException(CORE_RPC_ERROR.NOT_FOUND, 'Task not found.')
+          if (!this.taskRuntime) throw new CoreRpcException(CORE_RPC_ERROR.ADAPTER_UNAVAILABLE, 'Terminal view is unavailable.')
+          return this.taskRuntime.terminalFrame(task)
+        },
       },
       getConsoleState: () => this.store.current,
       publishDesktop: (type, payload) => this.publishDesktop(type, payload),
@@ -306,11 +326,36 @@ export class ConsoleCore {
 
   private async prepareAgent(agentId: string, ensureSession: boolean): Promise<CorePreparedAgent> {
     const agent = this.findAgent(agentId)
-    const runtimePid = this.monitor.current?.agents.find((item) => item.id === agent.id)?.pid ?? agent.pid ?? null
+    const aiCli = agent.kind === 'codex' || agent.kind === 'claude' || agent.kind === 'antigravity'
+    // Clicking/focusing an Agent is an explicit opportunity to bind its exact
+    // provider conversation. Refresh before choosing a recovery command so a
+    // live CLI always wins over historical name matching.
+    if (ensureSession && aiCli) await this.refreshAgentSessionBinding(agent.id)
+    const recoveryBinding = ensureSession && agent.tmuxSession
+      ? await this.resolveRecoveryBinding(agent)
+      : null
     const preparation = ensureSession && agent.tmuxSession
-      ? await this.sessions.ensureTmuxSession(agent)
+      ? await this.sessions.ensureTmuxSession(agent, {
+          recoveryBinding,
+        })
       : { ok: true, action: 'prepared', message: `${agent.name} is ready for the desktop terminal.` }
+    if (ensureSession && aiCli && preparation.ok) {
+      await this.refreshAgentSessionBinding(
+        agent.id,
+        ['created', 'restarted', 'recovery-started', 'recovery-selection-required'].includes(preparation.action) ? 5 : 1,
+      )
+    }
+    const runtimePid = this.monitor.current?.agents.find((item) => item.id === agent.id)?.pid ?? agent.pid ?? null
     return { agent, runtimePid, preparation }
+  }
+
+  private async refreshAgentSessionBinding(agentId: string, attempts = 1): Promise<void> {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      await this.monitor.scan(false)
+      await this.snapshotQueue
+      if (this.recoveryBinding(this.findAgent(agentId))) return
+      if (attempt + 1 < attempts) await delay(200)
+    }
   }
 
   private async prepareProject(projectId: string): Promise<CorePreparedProject> {
@@ -343,9 +388,10 @@ export class ConsoleCore {
     const ledger = this.requireLedger()
     return createRemoteDashboard(
       snapshot,
+      this.store.current,
       ledger.listTasks(),
       this.remoteCursor(),
-      (task) => this.remoteCapabilities(task),
+      (agent, task) => this.remoteCapabilities(agent, task),
     )
   }
 
@@ -358,11 +404,47 @@ export class ConsoleCore {
       ledger.listTasks(agentId),
       ledger.listApprovals(),
       this.remoteCursor(),
-      (task) => this.remoteCapabilities(task),
+      (agent, task) => this.remoteCapabilities(agent, task),
       agentId,
     )
     if (!result) throw new CoreRpcException(CORE_RPC_ERROR.NOT_FOUND, 'Agent not found.')
     return result
+  }
+
+  private async remoteHistory(
+    agentId: string,
+    before: number | null,
+    limit: number,
+  ): Promise<RemoteAgentHistoryPage> {
+    const agent = this.findAgent(agentId)
+    if (agent.kind !== 'codex' && agent.kind !== 'claude' && agent.kind !== 'antigravity') {
+      throw new CoreRpcException(CORE_RPC_ERROR.NOT_ACTIONABLE, 'This Agent does not have provider transcript history.')
+    }
+    if (before != null && (!Number.isSafeInteger(before) || before < 0)) {
+      throw new CoreRpcException(CORE_RPC_ERROR.INVALID_PARAMS, 'History cursor is invalid.')
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
+      throw new CoreRpcException(CORE_RPC_ERROR.INVALID_PARAMS, 'History page size is invalid.')
+    }
+
+    const detail = this.remoteAgent(agentId)
+    const binding = detail.agent.sessionId
+      ? { provider: agent.kind, sessionId: detail.agent.sessionId }
+      : await this.resolveRecoveryBinding(agent)
+    if (!binding || binding.provider !== agent.kind) {
+      throw new CoreRpcException(CORE_RPC_ERROR.NOT_FOUND, 'No verified provider transcript is available for this Agent.')
+    }
+    const page = await this.monitor.historyPage(agent.kind, binding.sessionId, before, limit)
+    if (!page) {
+      throw new CoreRpcException(CORE_RPC_ERROR.NOT_FOUND, 'The verified provider transcript is unavailable.')
+    }
+    return {
+      agentId,
+      provider: agent.kind,
+      sessionId: binding.sessionId,
+      capturedAt: new Date().toISOString(),
+      ...page,
+    }
   }
 
   private remoteEvents(params: unknown) {
@@ -392,16 +474,92 @@ export class ConsoleCore {
     }
   }
 
-  private remoteCapabilities(task: import('./services/task-ledger').PersistedTask | null): RemoteCapabilities {
+  private remoteCapabilities(
+    agent: RuntimeAgent,
+    task: import('./services/task-ledger').PersistedTask | null,
+  ): RemoteCapabilities {
     const actionable = Boolean(task && (
       this.taskRuntime ? this.taskRuntime.canAct(task) : this.commands?.hasAdapter(task.adapter) && task.active
     ))
+    const terminal = Boolean(task && this.taskRuntime?.canViewTerminal(task))
+    const recover = ['codex', 'claude', 'antigravity'].includes(agent.kind)
+      && Boolean(agent.tmuxSession)
+      && !terminal
     return {
       view: true,
       viewEvents: true,
+      terminal,
+      recover,
       message: actionable,
       approve: actionable && task?.adapter === 'codex-structured',
       interrupt: actionable,
+    }
+  }
+
+  private recoveryBinding(agent: Pick<AgentConfig, 'id' | 'kind'>) {
+    const binding = this.ledger?.getSessionRecoveryBinding(agent.id) ?? null
+    return binding?.provider === agent.kind ? binding : null
+  }
+
+  private async resolveRecoveryBinding(agent: AgentConfig) {
+    const existing = this.recoveryBinding(agent)
+    if (existing) return existing
+    if (agent.kind !== 'codex' && agent.kind !== 'claude' && agent.kind !== 'antigravity') return null
+    const ledger = this.requireLedger()
+    const observation = ledger.listObservations().find((item) => item.agentId === agent.id)
+    const excludedSessionIds = new Set(
+      ledger.listSessionRecoveryBindings()
+        .filter((binding) => binding.agentId !== agent.id)
+        .map((binding) => binding.sessionId),
+    )
+    const resolved = await this.sessionRecovery.resolve(agent, {
+      firstSeenAt: observation?.firstSeenAt ?? null,
+      lastSeenAt: observation?.lastSeenAt ?? null,
+      excludedSessionIds,
+    })
+    if (!resolved || resolved.provider !== agent.kind) return null
+    return ledger.saveSessionRecoveryBinding({
+      agentId: agent.id,
+      provider: resolved.provider,
+      sessionId: resolved.sessionId,
+      observedAt: new Date().toISOString(),
+    })
+  }
+
+  private async recoverRemoteAgent(
+    agentId: string,
+    effectGuard: () => void,
+  ): Promise<RemoteAgentRecoveryResult> {
+    const agent = this.findAgent(agentId)
+    if (!['codex', 'claude', 'antigravity'].includes(agent.kind) || !agent.tmuxSession) {
+      throw new CoreRpcException(CORE_RPC_ERROR.NOT_ACTIONABLE, 'This Agent does not have a recoverable tmux AI CLI configuration.')
+    }
+    const binding = await this.resolveRecoveryBinding(agent)
+
+    const preparation = await this.sessions.ensureTmuxSession(agent, {
+      recoveryBinding: binding,
+      beforeCreate: effectGuard,
+    })
+    if (!preparation.ok) {
+      throw new CoreRpcException(CORE_RPC_ERROR.NOT_ACTIONABLE, preparation.message)
+    }
+
+    // A recovered CLI gets a new PID/pane identity and therefore a new remote
+    // task. Wait briefly for the monitor and ledger to prove that binding so
+    // the phone can refresh straight into the replacement task.
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      await this.monitor.scan(false)
+      await this.snapshotQueue
+      const runtime = this.monitor.current?.agents.find((item) => item.id === agent.id)
+      const task = this.requireLedger().getActiveTaskForAgent(agent.id)
+      if (runtime && task && this.remoteCapabilities(runtime, task).terminal) break
+      if (attempt < 15) await delay(250)
+    }
+
+    return {
+      ok: true,
+      action: preparation.action,
+      message: preparation.message,
     }
   }
 

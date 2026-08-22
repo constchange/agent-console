@@ -43,7 +43,12 @@ export interface TunnelServiceUnitOptions {
 
 function bindReadOnlyLines(paths: Array<string | null | undefined>): string {
   const unique = [...new Set(paths.filter((value): value is string => Boolean(value)).map((value) => validateAbsolutePath(value, 'Read-only path')))]
-  return unique.map((value) => `BindReadOnlyPaths=${systemdPath(value)}`).join('\n')
+  // BindReadOnlyPaths is parsed as a whitespace-separated list. A bare
+  // `\x20` is not decoded as a space by the Mint/systemd version we support;
+  // it becomes a literal "x20" path and the unit fails with 226/NAMESPACE.
+  // Quote the complete source path so packaged locations such as
+  // /opt/Agent Console remain one mount item.
+  return unique.map((value) => `BindReadOnlyPaths=${systemdQuote(value)}`).join('\n')
 }
 
 export function renderGatewayServiceUnit(options: GatewayServiceUnitOptions): string {
@@ -51,6 +56,7 @@ export function renderGatewayServiceUnit(options: GatewayServiceUnitOptions): st
   const envFile = validateAbsolutePath(options.remoteEnvironmentFile, 'Remote environment file')
   const gatewaySocketPath = validateAbsolutePath(options.gatewaySocketPath, 'Gateway Core socket')
   const desktopCoreSocketPath = validateAbsolutePath(options.desktopCoreSocketPath, 'Desktop Core socket')
+  const gatewaySocketDirectory = path.dirname(gatewaySocketPath)
   if (gatewaySocketPath === desktopCoreSocketPath) throw new Error('Gateway and desktop Core sockets must be different.')
   const readOnly = bindReadOnlyLines([options.applicationReadOnlyPath])
   const args = [
@@ -78,10 +84,11 @@ Environment=XDG_CONFIG_HOME=%t/agent-console-gateway/config
 Environment=XDG_CACHE_HOME=%t/agent-console-gateway/cache
 Environment=DISPLAY=
 Environment=WAYLAND_DISPLAY=
-RuntimeDirectory=agent-console-gateway
+RuntimeDirectory=agent-console/gateway agent-console-gateway
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ExecCondition=/usr/bin/test -x ${systemdQuote(executable)}
-ExecCondition=/usr/bin/test -r ${systemdQuote(gatewaySocketPath)}
+ExecStartPre=/bin/sh -c "attempt=0; while [ \"$$attempt\" -lt 300 ]; do /usr/bin/test -S \"$$1\" && exit 0; attempt=$$((attempt + 1)); /usr/bin/sleep 0.1; done; exit 1" wait-for-core ${systemdQuote(gatewaySocketPath)}
 ExecStartPre=/usr/bin/install -d -m 0700 %t/agent-console-gateway/home %t/agent-console-gateway/config %t/agent-console-gateway/cache
 ExecStart=${args}
 Restart=on-failure
@@ -103,12 +110,12 @@ ProtectSystem=strict
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
-RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RemoveIPC=yes
-InaccessiblePaths=${systemdPath(desktopCoreSocketPath)}
+BindReadOnlyPaths=${systemdQuote(gatewaySocketDirectory)}
+InaccessiblePaths=-${systemdQuote(desktopCoreSocketPath)}
 ${readOnly}
 
 [Install]

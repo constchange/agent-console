@@ -57,10 +57,38 @@ describe('Remote desktop IPC controller', () => {
       ...state(),
       accessToken: 'must-not-cross-ipc',
       account: { ...state().account, refreshToken: 'must-not-cross-ipc' },
+      pairing: {
+        pairingId: workstationId,
+        stage: 'showing-code',
+        qrDataUrl: 'data:image/png;base64,QQ==',
+        sas: '',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        candidateDeviceName: null,
+        content: 'agent-console://pair?secret=must-not-cross-ipc',
+      },
     })
     expect(projected).not.toHaveProperty('accessToken')
     expect(projected.account).not.toHaveProperty('refreshToken')
+    expect(projected.pairing).not.toHaveProperty('content')
     expect(projected.capabilities.canRemoveWorkstation).toBe(false)
+  })
+
+  it('accepts only a matching one-time pairing URI from the private Core method', async () => {
+    const content = `agent-console://pair?v=1&w=${userId}&p=${workstationId}&s=${'a'.repeat(43)}`
+    const request = vi.fn(async () => ({ pairingId: workstationId, content }))
+    const controller = new RemoteDesktopController({
+      request: request as unknown as RemoteCoreRequester['request'],
+    }, null)
+
+    await expect(controller.pairingClipboardContent(workstationId)).resolves.toBe(content)
+    expect(request).toHaveBeenCalledWith(
+      'remote.pairing.copyContent',
+      { pairingId: workstationId },
+      10_000,
+    )
+
+    request.mockResolvedValueOnce({ pairingId: workstationId, content: 'https://evil.example/pair' })
+    await expect(controller.pairingClipboardContent(workstationId)).rejects.toThrow('invalid')
   })
 
   it('accepts the redacted verification-required account without inventing a user ID', () => {

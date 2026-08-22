@@ -52,6 +52,7 @@ describe('Claude Code session inspection', () => {
     })).resolves.toEqual({
       summary: {
         createdAt: '2026-08-10T09:00:00.000Z',
+        workingDirectory: cwd,
         firstPrompt: Array.from(firstPrompt).slice(0, 50).join(''),
         latestPrompt: Array.from(latestPrompt).slice(0, 50).join(''),
         lastCompletedResponse: Array.from(completed).slice(-50).join(''),
@@ -133,6 +134,7 @@ describe('Antigravity CLI session inspection', () => {
     await expect(inspector.inspectRuntime({ pid: 920, args: 'agy' })).resolves.toEqual({
       summary: {
         createdAt: '2026-08-12T11:19:01Z',
+        workingDirectory: '',
         firstPrompt,
         latestPrompt: firstPrompt,
         lastCompletedResponse: Array.from(completed).slice(-50).join(''),
@@ -164,5 +166,27 @@ describe('Antigravity CLI session inspection', () => {
     await symlink(outside, path.join(descriptors, '9'))
     const inspector = new AntigravitySessionInspector({ procRoot, appDataRoot })
     await expect(inspector.inspectRuntime({ pid: 930, args: 'agy' })).resolves.toBeNull()
+  })
+
+  it('preserves the exact Antigravity conversation id before a transcript is created', async () => {
+    const root = await temporaryRoot('agent-console-antigravity-empty-')
+    const procRoot = path.join(root, 'proc')
+    const appDataRoot = path.join(root, 'antigravity-cli')
+    const descriptors = path.join(procRoot, '940', 'fd')
+    const sessionId = '9900ced3-72c2-4078-a8af-9c124894410e'
+    const presence = path.join(appDataRoot, 'presence', `${sessionId}.lock`)
+    const conversation = path.join(appDataRoot, 'conversations', `${sessionId}.db`)
+    await mkdir(descriptors, { recursive: true })
+    await mkdir(path.dirname(presence), { recursive: true })
+    await mkdir(path.dirname(conversation), { recursive: true })
+    await writeFile(presence, '')
+    await writeFile(conversation, '')
+    await symlink(presence, path.join(descriptors, '7'))
+
+    const inspector = new AntigravitySessionInspector({ procRoot, appDataRoot })
+    await expect(inspector.inspectRuntime({ pid: 940, args: 'agy' })).resolves.toMatchObject({
+      sessionId,
+      summary: { createdAt: expect.any(String), firstPrompt: '', latestPrompt: '' },
+    })
   })
 })

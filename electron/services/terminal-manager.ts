@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import { promisify } from 'node:util'
@@ -46,6 +46,17 @@ export interface DesktopWindowRecord {
   pid: number | null
   title: string
 }
+
+interface TmuxClientRecord {
+  createdAt: number
+  pid: number
+  terminal: string
+}
+
+type TmuxClientLookup =
+  | { status: 'attached'; client: TmuxClientRecord }
+  | { status: 'detached' }
+  | { status: 'unknown' }
 
 export interface ExternalWindowBounds {
   x: number
@@ -212,10 +223,38 @@ export class TerminalManager {
 
   async open(agent: AgentConfig, bounds?: ExternalWindowBounds): Promise<ActionResult> {
     const title = windowTitle(agent)
+    const tmuxClient = agent.tmuxSession
+      ? await this.findOriginalTmuxClient(agent.tmuxSession)
+      : null
+    if (tmuxClient?.status === 'attached') {
+      if (await this.focusTmuxClientWindow(agent, title, tmuxClient.client, bounds)) {
+        this.knownOpenAgents.set(agent.id, title)
+        return { ok: true, action: 'focused', message: `${agent.name} terminal focused` }
+      }
+      return {
+        ok: false,
+        action: 'focus-unavailable',
+        message: `The ${agent.name} tmux session is already attached, but Agent Console could not identify its exact terminal window. No second terminal was opened.`,
+      }
+    }
+    if (tmuxClient?.status === 'detached') {
+      // tmux itself proves that no client window remains. Discard any stale
+      // in-memory desktop hint so systems without window-control tools can
+      // still reopen the original session safely.
+      this.knownOpenAgents.delete(agent.id)
+      this.windowIdByAgent.delete(agent.id)
+    }
     await this.applyTitleToExistingTerminal(agent, title)
     if (await this.focus(agent, title, bounds)) {
       this.knownOpenAgents.set(agent.id, title)
       return { ok: true, action: 'focused', message: `${agent.name} terminal focused` }
+    }
+    if (tmuxClient?.status === 'unknown') {
+      return {
+        ok: false,
+        action: 'focus-unavailable',
+        message: `Agent Console could not safely determine whether ${agent.name} already has an attached tmux terminal. No second terminal was opened.`,
+      }
     }
     const capabilities = await this.getCapabilities()
     if (this.knownOpenAgents.has(agent.id) && !capabilities.wmctrl && !capabilities.xdotool) {
@@ -245,7 +284,7 @@ export class TerminalManager {
 
     let terminalCommand: string
     if (agent.tmuxSession) {
-      terminalCommand = `exec tmux attach-session -t ${shellQuote(agent.tmuxSession)}`
+      terminalCommand = `exec tmux attach-session -t ${shellQuote(`=${agent.tmuxSession}:`)}`
     } else {
       const cwd = agent.cwd || os.homedir()
       const command = agent.command.trim()
@@ -379,11 +418,12 @@ export class TerminalManager {
     title: string,
     bounds?: ExternalWindowBounds,
     attempts = 5,
+    titleTerminal?: string,
   ): Promise<boolean> {
     const capabilities = await this.getCapabilities()
     if (capabilities.wmctrl) {
       try {
-        const target = await this.findWmctrlWindow(agent, title, attempts)
+        const target = await this.findWmctrlWindow(agent, title, attempts, titleTerminal)
         if (target) {
           if (bounds) {
             await this.dependencies.execFile('wmctrl', ['-i', '-r', target.id, '-b', 'remove,maximized_vert,maximized_horz'], { timeout: 1_500 })
@@ -436,6 +476,7 @@ export class TerminalManager {
     agent: AgentConfig,
     title: string,
     attempts: number,
+    titleTerminal?: string,
   ): Promise<DesktopWindowRecord | null> {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const windows = await this.listWmctrlWindows()
@@ -457,7 +498,8 @@ export class TerminalManager {
         // Interactive TUIs are allowed to rewrite their window title at any
         // moment. Re-apply the exact identity between observations so a fast
         // Codex/Claude/Antigravity repaint cannot permanently win the race.
-        await this.applyTitleToExistingTerminal(agent, title)
+        if (titleTerminal) await this.applyTitleToTerminal(titleTerminal, title)
+        else await this.applyTitleToExistingTerminal(agent, title)
         await this.dependencies.delay(45)
       }
     }
@@ -505,6 +547,64 @@ export class TerminalManager {
     return this.dependencies.processAlive(pid)
   }
 
+  private async findOriginalTmuxClient(session: string): Promise<TmuxClientLookup> {
+    try {
+      const { stdout } = await this.dependencies.execFile(
+        'tmux',
+        ['list-clients', '-t', `=${session}:`, '-F', '#{client_created}\t#{client_pid}\t#{client_tty}'],
+        { timeout: 1_500, maxBuffer: 128_000 },
+      )
+      const clients = stdout.split('\n').flatMap((line): TmuxClientRecord[] => {
+        const fields = line.trim().split('\t')
+        if (fields.length !== 3) return []
+        const createdAt = Number(fields[0])
+        const pid = Number(fields[1])
+        const terminal = interactiveTerminalDevice(fields[2])
+        if (!Number.isSafeInteger(createdAt) || createdAt < 0 || !Number.isSafeInteger(pid) || pid < 1 || !terminal) return []
+        return [{ createdAt, pid, terminal }]
+      }).sort((left, right) => left.createdAt - right.createdAt || left.pid - right.pid)
+      return clients[0] ? { status: 'attached', client: clients[0] } : { status: 'detached' }
+    } catch {
+      try {
+        const { stdout } = await this.dependencies.execFile(
+          'tmux',
+          ['display-message', '-p', '-t', `=${session}:`, '#{session_attached}'],
+          { timeout: 1_500, maxBuffer: 16_384 },
+        )
+        // Some tmux releases report an error from list-clients when a valid
+        // session has no clients. session_attached is an independent, exact
+        // read that lets us reopen only the proven detached case.
+        if (stdout.trim() === '0') return { status: 'detached' }
+      } catch {
+        // Missing sessions and unreadable server state remain fail-closed.
+      }
+      return { status: 'unknown' }
+    }
+  }
+
+  private async focusTmuxClientWindow(
+    agent: AgentConfig,
+    title: string,
+    client: TmuxClientRecord,
+    bounds?: ExternalWindowBounds,
+  ): Promise<boolean> {
+    if (!this.isProcessAlive(client.pid)) return false
+    // A session can already have mirrored clients left by older Agent Console
+    // versions. Give the oldest attached client a one-use title so the desktop
+    // window lookup cannot accidentally select one of those newer mirrors.
+    const probeTitle = `${title} · Focus ${randomUUID().slice(0, 8)}`
+    this.windowIdByAgent.delete(agent.id)
+    try {
+      await this.applyTitleToTerminal(client.terminal, probeTitle)
+      await this.dependencies.delay(45)
+      const focused = await this.focus(agent, probeTitle, bounds, 8, client.terminal)
+      if (focused) await this.applyTitleToTerminal(client.terminal, title)
+      return focused
+    } catch {
+      return false
+    }
+  }
+
   private async findProcessTerminalDevice(pid: number): Promise<string | null> {
     // stdin is the most reliable descriptor for interactive CLIs. In
     // particular, Antigravity redirects stdout and stderr to its own log file
@@ -539,9 +639,13 @@ export class TerminalManager {
     try {
       const terminal = await this.findProcessTerminalDevice(agent.pid)
       if (!terminal || !this.isProcessAlive(agent.pid)) return
-      await this.dependencies.writeFile(terminal, `\u001b]0;${safeTitle(title)}\u0007`)
+      await this.applyTitleToTerminal(terminal, title)
     } catch {
       // Some processes do not own an interactive TTY. They remain manageable by PID.
     }
+  }
+
+  private async applyTitleToTerminal(terminal: string, title: string): Promise<void> {
+    await this.dependencies.writeFile(terminal, `\u001b]0;${safeTitle(title)}\u0007`)
   }
 }

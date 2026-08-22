@@ -1799,6 +1799,9 @@ body {
 .remote-pairing__copy > strong { color: var(--theme-text); font-size: 11px; }
 .remote-pairing__copy p { margin: 5px 0 8px; color: var(--theme-text-muted); font-size: 8px; line-height: 1.45; }
 .remote-pairing__copy small { margin-top: 8px; color: var(--theme-text-muted); font-size: 7px; line-height: 1.45; }
+.remote-pairing__fallback { display: flex; margin-top: 8px; align-items: center; gap: 8px; }
+.remote-pairing__fallback small { max-width: 285px; margin: 0; }
+.remote-pairing__fallback .action-button { flex: 0 0 auto; }
 .remote-sas { padding: 7px 10px; border: 1px solid var(--theme-line-strong); border-radius: 5px; background: var(--theme-surface); color: var(--theme-accent); font-family: ui-monospace, monospace; font-size: 16px; font-weight: 800; letter-spacing: .18em; }
 .remote-inline-actions { display: flex; margin-top: auto; padding-top: 10px; align-items: center; gap: 7px; }
 

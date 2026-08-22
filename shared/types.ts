@@ -144,6 +144,8 @@ export interface ProcessInfo {
 
 export interface AiSessionSummary {
   createdAt: string | null
+  /** Provider-recorded working directory, when the session history exposes it. */
+  workingDirectory?: string
   firstPrompt: string
   latestPrompt: string
   lastCompletedResponse: string
@@ -167,6 +169,8 @@ export interface TmuxPaneInfo {
 }
 
 export interface RuntimeAgent extends AgentConfig {
+  /** PID proven by the current process scan; null when only a stale configured PID remains. */
+  detectedPid?: number | null
   pid: number | null
   cpu: number
   memory: number
@@ -178,6 +182,14 @@ export interface RuntimeAgent extends AgentConfig {
   processState: string
   terminalOpen: boolean
   aiSession: AiSessionSummary | null
+  /**
+   * Provider-owned durable conversation identifier proven in the current
+   * live scan. The authenticated mobile projection exposes only its bounded,
+   * read-only value to devices with View permission for this Agent.
+   */
+  aiSessionId?: string | null
+  /** Last exact provider conversation identifier stored in the private recovery ledger. */
+  recoverySessionId?: string | null
 }
 
 export type AgentWindowPresentation = 'default' | 'centered'
@@ -352,6 +364,7 @@ export interface AgentConsoleApi {
   remoteEnable: () => Promise<RemoteSettingsState>
   remoteDisable: () => Promise<RemoteSettingsState>
   remoteBeginPairing: () => Promise<RemoteSettingsState>
+  remoteCopyPairingContent: (pairingId: string) => Promise<{ copied: true }>
   remoteCancelPairing: (pairingId: string) => Promise<RemoteSettingsState>
   remoteDecidePairing: (input: RemotePairingDecisionInput) => Promise<RemoteSettingsState>
   remoteRevokeDevice: (deviceId: string) => Promise<RemoteSettingsState>

@@ -41,10 +41,16 @@ export function classifyProcess(command: string, args: string, tty = ''): AgentK
     || executable === 'claude.exe'
     || /@anthropic-ai\/claude-code(?:\/|\s|$)/.test(line)
   ) return 'claude'
-  // Antigravity's official terminal executable is `agy`. Deliberately do not
-  // match the Antigravity desktop/Electron binary or its renderer and language
-  // server children: discovery is for the CLI TUI only.
-  if (executable === 'agy' || executable === 'antigravity-cli') return 'antigravity'
+  // Google's supported terminal entry points are grouped under the existing
+  // Gemini / Antigravity provider kind. Deliberately do not match the
+  // Antigravity desktop/Electron binary or its renderer and language-server
+  // children: discovery is for the CLI TUI only.
+  if (
+    executable === 'agy'
+    || executable === 'antigravity-cli'
+    || executable === 'gemini'
+    || /@google\/gemini-cli(?:\/|\s|$)/.test(line)
+  ) return 'antigravity'
   if (/\b(celery|rq worker|bullmq|sidekiq|worker\.py|worker\.js)\b/.test(line)) return 'worker'
   if (/\b(uvicorn|gunicorn|hypercorn|flask run|manage\.py runserver|nest start|next dev|vite|npm run (dev|start|serve))\b/.test(line)) {
     return 'backend'

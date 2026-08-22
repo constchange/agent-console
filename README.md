@@ -1,6 +1,6 @@
 # Agent Console
 
-Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心，原生管理 Codex CLI、Claude Code CLI 与 Antigravity CLI。它不把几十个终端塞进一个窗口，而是先回答 CEO 真正关心的问题：哪些 Project 正在运行、哪些 Agent 在思考、哪些在等人、哪里出错了，以及怎样单击回到准确的终端窗口。
+Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心，原生管理 Codex CLI、Claude Code CLI、Gemini CLI 与 Antigravity CLI。它不把几十个终端塞进一个窗口，而是先回答 CEO 真正关心的问题：哪些 Project 正在运行、哪些 Agent 在思考、哪些在等人、哪里出错了，以及怎样单击回到准确的终端窗口。
 
 ![Agent Console Project editor](docs/assets/project-edit-v031.png)
 
@@ -8,12 +8,13 @@ Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心，原生
 
 - 新增 **Local Console Core**：它以当前 Linux 用户身份在后台运行；关闭桌面窗口后，本机扫描和精简任务状态仍会继续。服务使用 `KillMode=process`，停止或重启 Core 时不会主动向 tmux Session 与 Agent 子进程发送终止信号。
 - Core 是 `mission-control-state.json` 的唯一写入者。桌面端通过带 SHA-256 revision 的本机协议提交修改，不会在 Core 暂时离线时偷偷退回第二套写盘逻辑。
-- 生产安装包中的 Core 使用 desktop/Gateway 两个当前用户私有的 Unix Socket；目录权限 `0700`、Socket 权限 `0600`，Core 本身不监听任何 TCP 端口。协议 v6 会校验客户端预期 channel，并用互斥白名单阻止桌面调用 `remote.*`、Gateway 调用 `config.*`，同时保证桌面与 Core 对三级项目树、Agent 备注/目标和 provider-neutral AI 会话摘要使用同一数据结构。
+- 生产安装包中的 Core 使用 desktop/Gateway 两个当前用户私有的 Unix Socket；目录权限 `0700`、Socket 权限 `0600`，Core 本身不监听任何 TCP 端口。协议 v7 会校验客户端预期 channel，并用互斥白名单阻止桌面调用 `remote.*`、Gateway 调用 `config.*`，同时保证桌面与 Core 对三级项目树、Agent 备注/目标和 provider-neutral AI 会话摘要使用同一数据结构。
 - 首次升级会保留一份 `mission-control-state.pre-core-v0.4.json`，原有原子写入、最近有效备份和损坏文件保护继续生效。
-- 当前自动扫描写入本机 SQLite 任务账本时，只保存 Agent 名称、类型、状态和固定公开摘要，不写入终端输出、命令、工作路径、进程参数、tmux 名称或模型推理。
+- 当前自动扫描写入本机 SQLite 任务账本时，只保存 Agent 名称、类型、状态和固定公开摘要，不写入终端输出、命令、工作路径、进程参数、tmux 名称或模型推理。为精确恢复意外退出的 AI CLI，私有 recovery 表会额外保存 Agent ID、provider、经过验证的会话 UUID 与观察时间；周期扫描和每次点击/载入 Agent 都会刷新这项绑定。会话 ID 只作为只读卡片字段发送给拥有该 Agent“查看”权限的已配对手机，不写入 Supabase 或云端账本。
 - Settings 可直接查看 Core 连接、版本、协议和 Unix-only 本地模式声明；底部状态栏会显示连接、重连、离线或版本不匹配。正式安装包的 Core 零 TCP 监听与双 Socket 白名单由发布验收独立检查。
 - Settings 新增 **Mobile Remote**：明确区分管理员未配置、未登录、待验证、secure storage 不可用、已禁用、启动中、可用和降级状态；未配置时不会伪造注册、启用或配对成功。
-- 手机控制只使用脱敏任务/审批 DTO 与每 Agent 最小权限，不向 Gateway 提供任意 RPC、终端原文、命令、工作路径、进程参数、tmux 名称、Token 或模型推理。
+- `mobile/android` 提供 Pixel 6 尺寸竖屏优先、兼容可安装 Android APK 的华为/鸿蒙设备的原生客户端：可浏览大类 → Project → Agent，查看与桌面一致的 Agent 卡片；单窗格 tmux 可实时查看/输入。独立“历史”页从 Core 验证的 Codex、Claude 或 Antigravity 会话文件按最多 512 KiB 的片段逐页向前读取，不再向 CLI 发送 Ctrl+T，也不会一次载入巨型记录。实时画面在新文本完成布局后才按新高度锁定底部，不会因为沿用上一帧高度跳回中间。未使用 tmux 的 Codex、Claude、Gemini 与 Antigravity CLI 也可在验证原进程、PTY 和 X11 窗口后输入。tmux 会话使用强制精确名称定位；AI CLI 离线后可从卡片恢复已保存会话，Core 验证出新的 PID、pane 与 task 后手机自动跟随。连接继续复用 VPS HTTPS + autossh 反向转发，不依赖 Tailscale。
+- 手机控制只使用经过逐字段审查的 DTO 与每 Agent 最小权限，不向 Gateway 提供任意 RPC、进程参数、tmux 名称、Token 或模型推理。为实现与桌面一致的卡片，拥有“查看”权限的手机可读取 Agent 的工作路径、目标、备注、三段会话摘要、当前确认 PID 与只读 provider 会话 ID；活动的安全绑定 tmux Agent 还可读取最多 16 KiB 的瞬时终端画面并输入命令。这些卡片字段通过签名 HTTPS 即时返回，不写入 Supabase 或远程任务账本。
 - 独立 Gateway 用户服务只能访问 loopback 与 Gateway Core Socket；autossh 服务使用专用 ED25519 key、严格 host-key pinning，把 `127.0.0.1` 端口反向映射到 VPS 的另一个 `127.0.0.1` 端口。公网入口只能是 Caddy/Nginx HTTPS 443。
 - deb 安装包提供 `agent-console-remote` 管理命令；`validate/install/render/doctor/uninstall` 默认不连接 VPS，只有显式 `doctor --network` 和 systemd 的 `tunnel-run` 会访问网络。
 - Settings 内置应用更新中心：自动或手动检查新版，显示更新说明与下载进度，下载完成后可直接重启并安装。
@@ -30,15 +31,15 @@ Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心，原生
 - 删除 Agent 或空 Project 时使用应用内二段式确认，不再调用会导致 Linux/Electron 焦点异常的系统确认框。
 - 配置保存严格排队并采用原子写入；主文件损坏时优先恢复最近一次有效备份，并保留损坏文件供排查。
 - 首页显示全部 Project 和 Agent，不默认显示终端。
-- Codex、Claude Code 与 Antigravity CLI Agent 共用固定尺寸卡片，显示所属 Project 与名称、目标、编辑/删除、创建时间、运行文件夹、首条和最近用户命令各前 50 字、最近完成回复后 50 字、备注、当前状态与聚焦按钮；卡片网格随主面板宽度自动换列，标准宽度下每排四个。卡片标题和左侧目录树使用 provider Logo 区分来源：Codex 显示 OpenAI/ChatGPT 标识、Claude 显示 Anthropic/Claude 标识、Antigravity 显示 Google Gemini 标识；Agent 标记色仍跟随所属 Project。
+- Codex、Claude Code 与 Antigravity CLI Agent 共用固定尺寸卡片，显示所属 Project 与名称、目标、编辑/删除、创建时间、运行文件夹、当前扫描确认的 PID、对应的 Codex UUID / Claude session ID / Antigravity conversation ID、首条和最近用户命令各前 50 字、最近完成回复后 50 字、备注、当前状态与聚焦按钮；卡片网格随主面板宽度自动换列，标准宽度下每排四个。卡片标题和左侧目录树使用 provider Logo 区分来源：Codex 显示 OpenAI/ChatGPT 标识、Claude 显示 Anthropic/Claude 标识、Antigravity 显示 Google Gemini 标识；Agent 标记色仍跟随所属 Project。
 - 每个 Agent 都可手动填写备注与目标。Codex 当前会话存在 `/goal` 时，卡片会读取真实会话目标并优先于手动目标显示；Claude 与 Antigravity 没有兼容的实时 `/goal` 来源时使用手动目标。目标位于名称右侧并继承 Project 颜色。
 - 三类 AI CLI 的当前状态优先读取各自真实本机会话，而不是只看瞬时 CPU：Codex 使用 rollout 生命周期；Claude 使用 JSONL 消息的 turn 结束信号；Antigravity 使用当前 `agy` 的 presence lock、conversation transcript 与 `not_fully_idle` 状态。等待模型、工具或子进程时不会因为进程睡眠而直接误判为“空闲”。
-- 自动发现只列出尚未纳入管理且拥有交互 TTY 的 Codex（`codex`）、Claude Code（`claude`）与 Antigravity（`agy`）CLI 主进程，包括 tmux pane；普通终端、编辑器、后端服务、Docker、Antigravity 桌面渲染器和 language server 不会进入列表。
+- 自动发现只列出尚未纳入管理且拥有交互 TTY 的 Codex（`codex`）、Claude Code（`claude`）、Gemini CLI（`gemini`）与 Antigravity（`agy`）主进程，包括 tmux pane；普通终端、编辑器、后端服务、Docker、Antigravity 桌面渲染器和 language server 不会进入列表。
 - 发现界面会提取中英文特征关键词，可直接聚焦所选进程的准确窗口并在当前屏幕中央调整为宽、高各 3/5；也可多选后一次加入同一个 Project。
-- 会话摘要只在本机 Core 内存中生成：Claude 默认读取 `~/.claude/projects`（也支持进程自己的 `CLAUDE_CONFIG_DIR`），Antigravity 读取 `~/.gemini/antigravity-cli`。原始 transcript 不写入 Agent Console 配置，也不会进入手机端脱敏投影。
+- 会话摘要只在本机 Core 内存中生成：Codex 会把 tmux pane 的真实 CLI 根进程与它启动的 MCP/Node 辅助进程、subagent rollout 分开，并从精确参数、根 rollout 或本机 thread 索引定位会话；Claude 默认读取 `~/.claude/projects`（也支持进程自己的 `CLAUDE_CONFIG_DIR`），Antigravity 读取 `~/.gemini/antigravity-cli`。已保存会话离线后也可从 provider 本机历史补全卡片摘要。原始 transcript 不写入 Agent Console 配置，也不会进入手机端投影；只读会话 ID 可显示在授权卡片中，恢复绑定仍仅持久保存在本机私有账本。
 - 单击左侧 Agent 名称会直接聚焦准确窗口，并在当前显示器中央调整为宽、高各占工作区 3/5；卡片底部的 **Focus** 保留普通聚焦行为。
 - 支持 GNOME Terminal、Kitty、Ghostty、Konsole、XFCE Terminal 和系统默认终端。
-- 使用 tmux 时，关闭终端窗口不会停止 Agent；再次点击卡片上的 **Focus** 或左侧 Agent 名称会重新连接同一个 Session。
+- 使用 tmux 时，关闭终端窗口不会停止 Agent；再次点击卡片上的 **Focus** 或左侧 Agent 名称会重新连接同一个 Session。如果 AI CLI 已退出但 tmux 只剩单个空 shell，程序会在原 pane 中恢复，而不会把空 shell 当成正常 Agent。如果整个 tmux Session 被误关，Agent Console 优先使用已验证 ID；旧版尚未保存 ID 时，会从 Codex 本机 thread 索引或 Claude/Antigravity 历史中结合 Agent 名称、工作目录和首次观察时间寻找唯一可信会话。仍无法唯一确定时，Codex/Claude 会打开官方历史选择器供用户确认，不使用 `--last` 自动猜测。
 - Restore workspace 可恢复 Project 中配置为自动启动的 Agent；新建或导入的 Agent 默认勾选此选项。
 - 所有 Project 与 Agent 配置保存在本机，不上传服务器。
 
@@ -56,20 +57,21 @@ Agent Console 是运行在 Linux Mint 上的本地 AI Team 控制中心，原生
 ./scripts/check-system.sh
 ```
 
-如果你是从源码运行，且它提示缺少 `tmux`、`wmctrl` 或 GNOME Terminal，再执行：
+如果你是从源码运行，且它提示缺少 `tmux`、`wmctrl`、`xdotool` 或 GNOME Terminal，再执行：
 
 ```bash
 sudo apt update
-sudo apt install -y tmux wmctrl gnome-terminal
+sudo apt install -y tmux wmctrl xdotool gnome-terminal
 ```
 
 其中：
 
 - `tmux` 让 Agent 在终端窗口关闭后继续工作。
 - `wmctrl` 让 Agent Console 找到、聚焦和关闭已有终端窗口。
+- `xdotool` 让手机在 Mint 的 X11 桌面上向经过精确验证的非 tmux CLI 窗口输入。
 - GNOME Terminal 是 Linux Mint 上最省心的外部终端选择；如果你已经使用 Kitty 或 Ghostty，也可以不装它。
 
-正式 deb 安装包会自动安装 `wmctrl`，不需要再单独执行这条命令。
+正式 deb 安装包会自动安装 `wmctrl` 与 `xdotool`，不需要再单独执行这条命令。
 
 ### 第三步：第一次运行
 
@@ -154,19 +156,19 @@ Agent Console 会为每个 Agent ID 生成独立的终端窗口身份，再通�
 
 Claude 会优先使用进程打开的 transcript 或 `--session-id` / `--resume` 参数建立准确关联；普通 `claude` 会话只在该工作目录恰好有一个运行中的 Claude CLI 时使用最近会话作为保守回退。如果同一目录同时运行多个无法区分 session ID 的 Claude CLI，Agent Console 仍会发现、导入、监控并聚焦这些进程，但会暂时留空会话摘要，避免把另一会话的命令显示到错误卡片。
 
-为了获得最稳定的体验，建议长期运行的 Agent 都使用 tmux。正式 deb 会自动安装窗口聚焦组件；从源码运行或使用 AppImage 时，需要系统已有 `wmctrl` 或 `xdotool`。
+为了获得最稳定、可回滚查看的实时画面，建议长期运行的 Agent 都使用 tmux。正式 deb 会自动安装窗口聚焦与直接输入组件；从源码运行或使用 AppImage 时，需要系统已有 `wmctrl` 与 `xdotool`。
 
 界面中的 OpenAI、ChatGPT、Anthropic、Claude、Google 与 Gemini 标识仅用于辨认兼容的本地 CLI；相关商标归各自所有者所有，不表示这些公司对 Agent Console 的赞助或背书。
 
 ## 手机遥控的启用边界
 
-v0.5.0 提供电脑端账号/设备/权限设置、双 Socket Core 边界、localhost Gateway、autossh/VPS 443 模板、部署 CLI 与发布验收，但默认保持 `AGENT_CONSOLE_REMOTE_ARMED=0`。管理员必须另外准备真实 Supabase 项目、DNS/证书、VPS、防火墙策略、专用 SSH key 与手机客户端；仓库和安装包不会携带真实 host、私钥、service-role key 或已配置的 `remote.env`。
+Mobile Remote 默认保持 `AGENT_CONSOLE_REMOTE_ARMED=0`。管理员必须另外准备真实 Supabase 项目、DNS/证书、VPS、防火墙策略与专用 SSH key；仓库和安装包不会携带真实 host、私钥、service-role key 或已配置的 `remote.env`。
 
-Gateway 不是通用终端，也不提供任意 Core request。公开端只能查看授权后的脱敏状态；message、interrupt、approval 等写操作仅对 Codex app-server 结构化任务开放。被动观察到的 tmux 兼容任务保持只读，避免把非原子 pane 输入误送到已经返回的 shell。详细部署与验收见 [docs/REMOTE-DEPLOYMENT.md](docs/REMOTE-DEPLOYMENT.md)。
+Gateway 不是通用终端，也不提供任意 Core request。公开端只能查看逐 Agent 授权的数据。Codex app-server 结构化任务继续使用结构化 message/interrupt/approval；tmux 兼容任务只有在单窗格、AI CLI 为真实前台进程且 PID/启动时间在操作前后均匹配时，才允许读取有限终端画面、粘贴输入或发送 Ctrl+C。非 tmux 的 Codex、Claude、Gemini/Antigravity 只在原 PID/启动时间、命令行、PTY、工作目录和唯一 X11 窗口全部匹配时允许单行输入或 Ctrl+C，并明确只显示状态/会话摘要而不声称捕获了终端回滚。Wayland、普通终端和无法建立唯一绑定的进程始终只读。详细部署与验收见 [docs/REMOTE-DEPLOYMENT.md](docs/REMOTE-DEPLOYMENT.md)。
 
 ## 开发命令
 
-手机遥控的管理员部署、安全边界、`remote.env`、Gateway/autossh 用户服务与 VPS 443 模板见 [docs/REMOTE-DEPLOYMENT.md](docs/REMOTE-DEPLOYMENT.md)。未配置时桌面端不会伪造注册或配对成功状态。
+手机遥控的管理员部署、安全边界、`remote.env`、Gateway/autossh 用户服务与 VPS 443 模板见 [docs/REMOTE-DEPLOYMENT.md](docs/REMOTE-DEPLOYMENT.md)。第一次配置可直接跟随中文逐步指南 [docs/MOBILE-REMOTE-SETUP-ZH.md](docs/MOBILE-REMOTE-SETUP-ZH.md)。未配置时桌面端不会伪造注册或配对成功状态。
 
 ```bash
 npm run typecheck       # TypeScript 检查

@@ -26,7 +26,7 @@ if command -v node >/dev/null 2>&1; then
 fi
 
 printf '\nRecommended local tools\n'
-for command_name in tmux wmctrl docker; do
+for command_name in tmux wmctrl xdotool docker; do
   if command -v "$command_name" >/dev/null 2>&1; then
     printf '  [OK] %-18s %s\n' "$command_name" "$(command -v "$command_name")"
   else
@@ -54,7 +54,7 @@ if [ "$missing_required" -ne 0 ]; then
 fi
 
 printf 'The required environment is ready.\n'
-if ! command -v tmux >/dev/null 2>&1 || ! command -v wmctrl >/dev/null 2>&1; then
-  printf 'For the full experience, install tmux and wmctrl:\n'
-  printf '  sudo apt install -y tmux wmctrl gnome-terminal\n'
+if ! command -v tmux >/dev/null 2>&1 || ! command -v wmctrl >/dev/null 2>&1 || ! command -v xdotool >/dev/null 2>&1; then
+  printf 'For the full experience, install tmux, wmctrl and xdotool:\n'
+  printf '  sudo apt install -y tmux wmctrl xdotool gnome-terminal\n'
 fi

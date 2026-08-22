@@ -78,7 +78,8 @@ interface RemoteControlPort {
   completePasswordRecovery(newPassword: string): Promise<RemoteControlStatus>
   enableRemote(): RemoteControlStatus
   disableRemote(): RemoteControlStatus
-  beginPairing(gatewayBaseUrl: string): Promise<PairingDisplay>
+  beginPairing(gatewayBaseUrl: string, publicAuth?: { supabaseUrl: string; publishableKey: string }): Promise<PairingDisplay>
+  pairingClipboardContent(pairingId: string): string
   cancelPairing(pairingId: string): RemoteControlStatus
   confirmPairing(pairingId: string, displayedSas: string): RemoteControlStatus
   revokeDevice(deviceId: string): RemoteControlStatus
@@ -518,6 +519,15 @@ export class CoreRemoteManager {
           this.requireArmed()
           await this.beginPairing()
           return this.publishAndReturn()
+        case 'remote.pairing.copyContent': {
+          this.requireArmed()
+          const values = exactRecord(params, ['pairingId'])
+          const pairingId = uuid(values.pairingId, 'pairingId')
+          return {
+            pairingId,
+            content: this.requireComponents().control.pairingClipboardContent(pairingId),
+          }
+        }
         case 'remote.pairing.cancel': {
           const values = exactRecord(params, ['pairingId'])
           this.requireComponents().control.cancelPairing(uuid(values.pairingId, 'pairingId'))
@@ -666,7 +676,11 @@ export class CoreRemoteManager {
       throw new CoreRpcException(CORE_RPC_ERROR.NOT_ACTIONABLE, 'Enable Mobile Remote before pairing a device.')
     }
     for (const pending of status.pendingPairings) components.control.cancelPairing(pending.pairingId)
-    await components.control.beginPairing(this.requireArmed().publicBaseUrl)
+    const config = this.requireArmed()
+    await components.control.beginPairing(config.publicBaseUrl, {
+      supabaseUrl: config.supabaseUrl,
+      publishableKey: config.publishableKey,
+    })
   }
 
   private setAgentPermission(agentId: string, permissions: RemoteAgentPermissionSet): void {

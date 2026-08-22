@@ -267,10 +267,12 @@ function validateConfiguration(values) {
 function systemdEscape(value) {
   return value
     .replace(/%/g, '%%')
-    .replace(/\\/g, '\\x5c')
-    .replace(/ /g, '\\x20')
-    .replace(/\t/g, '\\x09')
-    .replace(/"/g, '\\x22')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+}
+
+function systemdQuote(value) {
+  return `"${systemdEscape(value)}"`
 }
 
 function replaceTemplate(contents, replacements) {
@@ -358,12 +360,13 @@ async function copyRuntimeResources(dataDirectory, appExecutable) {
 }
 
 function unitReplacements({ envFile, appExecutable, launcher, gatewaySocket, desktopCoreSocket, config, applicationReadOnlyPath, dataDirectory }) {
-  const readOnlyLine = applicationReadOnlyPath ? `BindReadOnlyPaths=${systemdEscape(applicationReadOnlyPath)}` : ''
+  const readOnlyLine = applicationReadOnlyPath ? `BindReadOnlyPaths=${systemdQuote(applicationReadOnlyPath)}` : ''
   return {
     REMOTE_ENV_FILE: systemdEscape(envFile),
     APP_EXECUTABLE: systemdEscape(appExecutable),
     REMOTE_LAUNCHER: systemdEscape(launcher),
     GATEWAY_SOCKET: systemdEscape(gatewaySocket),
+    GATEWAY_SOCKET_DIRECTORY: systemdEscape(path.dirname(gatewaySocket)),
     DESKTOP_CORE_SOCKET: systemdEscape(desktopCoreSocket),
     SSH_KEY_PATH: systemdEscape(config.sshKeyPath),
     SSH_PUBLIC_KEY_PATH: systemdEscape(config.sshPublicKeyPath),
@@ -655,13 +658,17 @@ async function commandTunnelRun(options, positionals) {
     process.stderr.write(`Could not start autossh: ${errorMessage(error)}\n`)
     process.exitCode = 1
   })
+  let terminationRequested = false
   const signal = (name) => {
+    terminationRequested = true
     if (!child.killed) child.kill(name)
   }
   process.once('SIGTERM', () => signal('SIGTERM'))
   process.once('SIGINT', () => signal('SIGINT'))
   await new Promise((resolve) => child.once('exit', (code, signalName) => {
-    if (code !== 0) process.exitCode = typeof code === 'number' ? code : signalName ? 1 : 0
+    // autossh exits with status 1 after the SIGTERM used by systemd stop.
+    // That is a successful, requested shutdown, not a tunnel failure.
+    if (!terminationRequested && code !== 0) process.exitCode = typeof code === 'number' ? code : signalName ? 1 : 0
     resolve()
   }))
 }

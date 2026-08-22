@@ -33,7 +33,9 @@ describe('ConsoleCore migration and ownership', () => {
     await originalStore.save(existing)
     await originalStore.flush()
 
-    const core = new ConsoleCore(directory, '0.4.0')
+    // Do not inherit a developer workstation's armed Mobile Remote variables;
+    // this case verifies the deliberately unconfigured Core state.
+    const core = new ConsoleCore(directory, '0.4.0', { remote: { environment: {} } })
     await core.start()
     try {
       const bootstrap = await core.handle('core.bootstrap', undefined, context) as CoreBootstrapResult

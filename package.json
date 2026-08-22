@@ -1,6 +1,6 @@
 {
   "name": "agent-console",
-  "version": "0.5.10",
+  "version": "0.6.13",
   "description": "A local mission control dashboard for Codex CLI, Claude Code, Antigravity CLI, tmux, terminals, backends and workers.",
   "homepage": "https://github.com/constchange/agent-console",
   "repository": {
@@ -117,6 +117,7 @@
     },
     "deb": {
       "depends": [
+        "autossh",
         "libgtk-3-0",
         "libnotify4",
         "libnss3",
@@ -126,7 +127,8 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
-        "wmctrl"
+        "wmctrl",
+        "xdotool"
       ],
       "afterInstall": "resources/remote/deb/after-install.tpl",
       "afterRemove": "resources/remote/deb/after-remove.tpl"

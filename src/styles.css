@@ -1397,12 +1397,13 @@ button:disabled {
 
 .ai-card__meta {
   display: grid;
-  min-height: 54px;
+  min-height: 78px;
   margin: 0;
   padding: 8px 13px;
   grid-template-columns: minmax(0, .9fr) minmax(0, 1.35fr);
   border-bottom: 1px solid var(--line-soft);
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 6px;
 }
 
 .ai-card__meta > div {
@@ -1430,6 +1431,16 @@ button:disabled {
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ai-card__session-id dd {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .ai-card__summaries {

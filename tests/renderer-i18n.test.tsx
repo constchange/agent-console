@@ -77,8 +77,11 @@ describe('renderer localization boundary', () => {
       name: 'Codex One',
       kind: 'codex',
       pid: 321,
+      detectedPid: 321,
       runtimeSeconds: 120,
       status: 'thinking',
+      aiSessionId: '019fe14c-e23f-7000-8000-000000000401',
+      recoverySessionId: '019fe14c-e23f-7000-8000-000000000401',
       aiSession: {
         createdAt: '2026-08-08T09:15:00.000Z',
         goal: '来自 /goal 的目标',
@@ -102,6 +105,10 @@ describe('renderer localization boundary', () => {
 
     expect(markup).toContain('创建时间')
     expect(markup).toContain('运行文件夹')
+    expect(markup).toContain('Codex UUID')
+    expect(markup).toContain('019fe14c-e23f-7000-8000-000000000401')
+    expect(markup).toContain('PID')
+    expect(markup).toContain('321')
     expect(markup).toContain('第一条命令')
     expect(markup).toContain('最近一条命令')
     expect(markup).toContain('最近完成任务的回复')
@@ -114,7 +121,6 @@ describe('renderer localization boundary', () => {
     expect(markup).toContain('data-provider="openai"')
     expect(markup).toContain('aria-label="OpenAI · Codex"')
     expect(markup).not.toContain('CPU')
-    expect(markup).not.toContain('PID')
     expect(markup).not.toContain('关闭窗口')
   })
 
@@ -128,7 +134,11 @@ describe('renderer localization boundary', () => {
               name: kind === 'claude' ? 'Claude One' : 'Antigravity One',
               kind,
               pid: 654,
+              detectedPid: 654,
               status: 'running',
+              aiSessionId: kind === 'claude'
+                ? '019fe14c-e23f-7000-8000-000000000402'
+                : '8800ced3-72c2-4078-a8af-9c124894410e',
               aiSession: {
                 createdAt: '2026-08-12T09:15:00.000Z',
                 goal: '',
@@ -148,6 +158,8 @@ describe('renderer localization boundary', () => {
       expect(markup).toContain('First command')
       expect(markup).toContain('Finish the implementation')
       expect(markup).toContain('Current status')
+      expect(markup).toContain('PID')
+      expect(markup).toContain(kind === 'claude' ? 'Claude session ID' : 'Antigravity conversation ID')
       expect(markup).toContain('provider-logo--card')
       expect(markup).toContain(kind === 'claude' ? 'data-provider="anthropic"' : 'data-provider="google"')
       expect(markup).toContain(kind === 'claude' ? 'aria-label="Anthropic · Claude"' : 'aria-label="Google · Gemini / Antigravity"')

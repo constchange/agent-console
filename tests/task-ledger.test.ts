@@ -45,6 +45,7 @@ function runtimeAgent(status: AgentStatus = 'running'): RuntimeAgent {
     processState: 'S+',
     terminalOpen: true,
     aiSession: null,
+    aiSessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   }
 }
 
@@ -65,7 +66,7 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
 })
 
-describe('TaskLedger v2', () => {
+describe('TaskLedger v3', () => {
   it('keeps a stable task UUID across Core restarts without persisting private runtime fields', async () => {
     const databasePath = await ledgerPath()
     const first = new TaskLedger(databasePath)
@@ -73,7 +74,7 @@ describe('TaskLedger v2', () => {
       foreignKeys: true,
       journalMode: 'wal',
       synchronous: 2,
-      schemaVersion: 2,
+      schemaVersion: 3,
     })
     const initial = first.updateFromSnapshot(snapshot())
     expect(initial.tasks).toHaveLength(1)
@@ -82,11 +83,19 @@ describe('TaskLedger v2', () => {
     })
     expect(initial.tasks[0].id).not.toBe('agent-alpha')
     const taskId = initial.tasks[0].id
+    expect(first.getSessionRecoveryBinding('agent-alpha')).toEqual({
+      agentId: 'agent-alpha',
+      provider: 'codex',
+      sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      observedAt: '2026-08-06T20:00:00.000Z',
+    })
     first.close()
 
     const second = new TaskLedger(databasePath)
     second.updateFromSnapshot(snapshot('running', '2026-08-06T20:00:05.000Z'))
     expect(second.getActiveTaskForAgent('agent-alpha')?.id).toBe(taskId)
+    expect(second.getSessionRecoveryBinding('agent-alpha')?.sessionId)
+      .toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
     second.close()
 
     const databaseText = (await readFile(databasePath)).toString('utf8')
@@ -95,17 +104,17 @@ describe('TaskLedger v2', () => {
     }
   })
 
-  it('creates distinct sequential task runs for one Agent and preserves the event cursor', async () => {
+  it('keeps an interactive CLI actionable after a turn completes and preserves the event cursor', async () => {
     const databasePath = await ledgerPath()
     const ledger = new TaskLedger(databasePath)
     const first = ledger.updateFromSnapshot(snapshot('running', '2026-08-06T20:00:00.000Z')).tasks[0]
     ledger.updateFromSnapshot(snapshot('waiting', '2026-08-06T20:00:01.000Z'))
     ledger.updateFromSnapshot(snapshot('finished', '2026-08-06T20:00:02.000Z'))
-    const second = ledger.updateFromSnapshot(snapshot('running', '2026-08-06T20:00:03.000Z'))
+    const current = ledger.updateFromSnapshot(snapshot('running', '2026-08-06T20:00:03.000Z'))
       .tasks.find((task) => task.active)!
 
-    expect(second.id).not.toBe(first.id)
-    expect(ledger.listTasks('agent-alpha')).toHaveLength(2)
+    expect(current.id).toBe(first.id)
+    expect(ledger.listTasks('agent-alpha')).toHaveLength(1)
     expect(ledger.listTasks('agent-alpha').filter((task) => task.active)).toHaveLength(1)
     const replay = ledger.events(0, 100)
     expect(replay.resetRequired).toBe(false)
@@ -117,6 +126,76 @@ describe('TaskLedger v2', () => {
     expect(reopened.latestEventSeq()).toBe(4)
     expect(reopened.streamId()).toBe(streamId)
     reopened.close()
+  })
+
+  it('accepts stale status versions for a revalidated terminal message without resurrecting retired tasks', async () => {
+    const databasePath = await ledgerPath()
+    const ledger = new TaskLedger(databasePath)
+    const task = ledger.createTask({
+      agentId: 'agent-alpha', adapter: 'tmux-compatibility', status: 'running', summary: 'Agent is running.',
+    }).task
+    ledger.transitionTask({
+      taskId: task.id,
+      status: 'completed',
+      summary: 'The previous turn completed.',
+      active: true,
+    })
+    const claim = ledger.claimRemoteRequest({
+      requestId: 'drift-request',
+      operation: 'task.message',
+      taskId: task.id,
+      expectedTaskVersion: task.version,
+      actorUserId: 'user-1',
+      actorDeviceId: 'device-1',
+      requestHash: TaskLedger.requestHash({ message: 'continue' }),
+      issuedAt: new Date(Date.now() - 1_000).toISOString(),
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      allowTaskVersionDrift: true,
+    })
+    expect(claim).toMatchObject({ kind: 'claimed', task: { version: 2, active: true } })
+    const completed = ledger.completeRemoteRequest({
+      requestId: 'drift-request',
+      ok: true,
+      action: 'message_sent',
+      message: 'Message accepted.',
+      outcome: 'completed',
+      nextStatus: 'running',
+      active: true,
+      allowTaskVersionDrift: true,
+    })
+    expect(completed.task).toMatchObject({ status: 'running', active: true, version: 3 })
+
+    expect(ledger.claimRemoteRequest({
+      requestId: 'drift-retired',
+      operation: 'task.message',
+      taskId: task.id,
+      expectedTaskVersion: completed.task.version,
+      actorUserId: 'user-1',
+      actorDeviceId: 'device-1',
+      requestHash: TaskLedger.requestHash({ message: 'one final message' }),
+      issuedAt: new Date(Date.now() - 1_000).toISOString(),
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      allowTaskVersionDrift: true,
+    }).kind).toBe('claimed')
+    const retired = ledger.transitionTask({
+      taskId: task.id,
+      status: 'interrupted',
+      summary: 'The interactive process exited.',
+      active: false,
+    }).task
+    const afterExit = ledger.completeRemoteRequest({
+      requestId: 'drift-retired',
+      ok: true,
+      action: 'message_sent',
+      message: 'Message bytes were accepted before exit.',
+      outcome: 'completed',
+      nextStatus: 'running',
+      active: true,
+      allowTaskVersionDrift: true,
+    })
+    expect(afterExit.task).toEqual(retired)
+    expect(ledger.getTask(task.id)).toMatchObject({ status: 'interrupted', active: false, version: 4 })
+    ledger.close()
   })
 
   it('migrates a v1 Agent snapshot without deleting legacy rows', async () => {
@@ -140,7 +219,7 @@ describe('TaskLedger v2', () => {
     legacy.close()
 
     const migrated = new TaskLedger(databasePath)
-    expect(migrated.storageSettings().schemaVersion).toBe(2)
+    expect(migrated.storageSettings().schemaVersion).toBe(3)
     expect(migrated.listObservations()).toContainEqual(expect.objectContaining({
       agentId: 'agent-old', displayName: 'Old Agent', present: true,
     }))
@@ -149,6 +228,24 @@ describe('TaskLedger v2', () => {
     const inspected = new DatabaseSync(databasePath, { readOnly: true })
     expect(inspected.prepare('SELECT COUNT(*) AS count FROM tasks').get()).toEqual({ count: 1 })
     inspected.close()
+  })
+
+  it('migrates an installed v2 ledger and creates private recovery binding storage', async () => {
+    const databasePath = await ledgerPath()
+    const seeded = new TaskLedger(databasePath)
+    seeded.close()
+    const v2 = new DatabaseSync(databasePath)
+    v2.exec(`
+      DROP TABLE session_recovery_bindings;
+      UPDATE schema_meta SET value = '2' WHERE key = 'schema_version';
+    `)
+    v2.close()
+
+    const migrated = new TaskLedger(databasePath)
+    expect(migrated.storageSettings().schemaVersion).toBe(3)
+    migrated.updateFromSnapshot(snapshot())
+    expect(migrated.getSessionRecoveryBinding('agent-alpha')?.provider).toBe('codex')
+    migrated.close()
   })
 
   it('claims before effects, returns durable duplicates and turns crash leftovers into unknown', async () => {

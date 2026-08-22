@@ -17,7 +17,7 @@ import type {
   RemoteTaskAdapter,
 } from '../../shared/remote-protocol'
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 const MAX_REPLAY_EVENTS = 1_000
 const MAX_STORED_EVENTS = 10_000
 const MAX_LIVE_REQUEST_RECEIPTS_PER_DEVICE = 4_096
@@ -34,6 +34,13 @@ export interface PersistedAgentObservation {
   firstSeenAt: string
   lastSeenAt: string
   sourceCapturedAt: string
+}
+
+export interface PersistedSessionRecoveryBinding {
+  agentId: string
+  provider: Extract<RuntimeAgent['kind'], 'codex' | 'claude' | 'antigravity'>
+  sessionId: string
+  observedAt: string
 }
 
 export type PersistedTask = CoreTaskRecord
@@ -72,6 +79,12 @@ export interface ClaimRemoteRequestInput {
   requestHash: string
   issuedAt: string
   expiresAt: string
+  /**
+   * Interactive terminal tasks are bound to a verified process identity for
+   * their whole lifetime. Their status version may advance independently while
+   * a phone request is in flight, without changing the actionable process.
+   */
+  allowTaskVersionDrift?: boolean
 }
 
 export type ClaimRemoteRequestResult =
@@ -93,6 +106,7 @@ export interface CompleteRemoteRequestInput {
   active?: boolean
   summary?: string
   eventType?: string
+  allowTaskVersionDrift?: boolean
   approval?: {
     id: string
     status: Exclude<RemoteApprovalStatus, 'pending'>
@@ -160,6 +174,13 @@ interface RequestReceiptRow {
   expires_at: string
   created_at: string
   updated_at: string
+}
+
+interface SessionRecoveryBindingRow {
+  agent_id: string
+  provider: PersistedSessionRecoveryBinding['provider']
+  session_id: string
+  observed_at: string
 }
 
 function boundedInteger(value: number, fallback: number, min: number, max: number): number {
@@ -238,8 +259,10 @@ function runtimeTaskStatus(status: RuntimeAgent['status']): CoreTaskStatus {
   }
 }
 
-function runtimeIsActive(status: RuntimeAgent['status']): boolean {
-  return ['thinking', 'running', 'waiting', 'idle'].includes(status)
+function runtimeHasInteractiveProcess(status: RuntimeAgent['status']): boolean {
+  // "finished" and "error" describe the last turn, not the lifetime of an
+  // interactive AI CLI. Only a stopped/offline process loses its task binding.
+  return !['stopped', 'offline'].includes(status)
 }
 
 function observationFromRow(row: ObservationRow): PersistedAgentObservation {
@@ -254,6 +277,26 @@ function observationFromRow(row: ObservationRow): PersistedAgentObservation {
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
     sourceCapturedAt: row.source_captured_at,
+  }
+}
+
+function recoveryProvider(
+  value: RuntimeAgent['kind'],
+): PersistedSessionRecoveryBinding['provider'] | null {
+  return value === 'codex' || value === 'claude' || value === 'antigravity' ? value : null
+}
+
+function recoverySessionId(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[a-f0-9-]{16,64}$/i.test(value)) return null
+  return value.toLowerCase()
+}
+
+function recoveryBindingFromRow(row: SessionRecoveryBindingRow): PersistedSessionRecoveryBinding {
+  return {
+    agentId: row.agent_id,
+    provider: row.provider,
+    sessionId: row.session_id,
+    observedAt: row.observed_at,
   }
 }
 
@@ -383,8 +426,14 @@ export class TaskLedger {
           capturedAt,
         )
 
+        const provider = recoveryProvider(agent.kind)
+        const sessionId = recoverySessionId(agent.aiSessionId)
+        if (provider && sessionId) {
+          this.saveSessionRecoveryBinding({ agentId, provider, sessionId, observedAt: capturedAt })
+        }
+
         const activeTask = this.getActiveTaskRow(agentId)
-        if (runtimeIsActive(agent.status)) {
+        if (runtimeHasInteractiveProcess(agent.status)) {
           if (!activeTask) {
             const created = this.insertTask({
               id: randomUUID(),
@@ -586,6 +635,43 @@ export class TaskLedger {
     return rows.map(observationFromRow)
   }
 
+  getSessionRecoveryBinding(agentId: string): PersistedSessionRecoveryBinding | null {
+    this.assertOpen()
+    const row = this.database.prepare(`
+      SELECT agent_id, provider, session_id, observed_at
+      FROM session_recovery_bindings WHERE agent_id = ?
+    `).get(identifier(agentId, 'Agent ID')) as unknown as SessionRecoveryBindingRow | undefined
+    return row ? recoveryBindingFromRow(row) : null
+  }
+
+  listSessionRecoveryBindings(): PersistedSessionRecoveryBinding[] {
+    this.assertOpen()
+    const rows = this.database.prepare(`
+      SELECT agent_id, provider, session_id, observed_at
+      FROM session_recovery_bindings ORDER BY observed_at DESC, agent_id
+    `).all() as unknown as SessionRecoveryBindingRow[]
+    return rows.map(recoveryBindingFromRow)
+  }
+
+  saveSessionRecoveryBinding(input: PersistedSessionRecoveryBinding): PersistedSessionRecoveryBinding {
+    this.assertOpen()
+    const agentId = identifier(input.agentId, 'Agent ID')
+    const provider = recoveryProvider(input.provider)
+    const sessionId = recoverySessionId(input.sessionId)
+    if (!provider || !sessionId) throw new Error('AI session recovery binding is invalid.')
+    const observedAt = timestamp(input.observedAt)
+    this.database.prepare(`
+      INSERT INTO session_recovery_bindings (
+        agent_id, provider, session_id, observed_at
+      ) VALUES (?, ?, ?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET
+        provider = excluded.provider,
+        session_id = excluded.session_id,
+        observed_at = excluded.observed_at
+    `).run(agentId, provider, sessionId, observedAt)
+    return { agentId, provider, sessionId, observedAt }
+  }
+
   recordApproval(input: {
     id: string
     taskId: string
@@ -744,7 +830,7 @@ export class TaskLedger {
         result = { kind: 'not_active', task }
         return
       }
-      if (task.version !== input.expectedTaskVersion) {
+      if (task.version !== input.expectedTaskVersion && !input.allowTaskVersionDrift) {
         result = { kind: 'stale', task }
         return
       }
@@ -767,7 +853,10 @@ export class TaskLedger {
         requestId,
         operation,
         taskId,
-        input.expectedTaskVersion,
+        // Completion is compared with the version actually claimed. A stale
+        // mobile view may be accepted only for operations whose adapter will
+        // revalidate the exact live process immediately before the effect.
+        task.version,
         actorUserId,
         actorDeviceId,
         requestHash,
@@ -796,14 +885,18 @@ export class TaskLedger {
       if (!receipt || receipt.state !== 'claimed') throw new Error('Remote request is not in the claimed state.')
       const current = this.getTaskRow(receipt.task_id)
       if (!current) throw new Error('Task not found while completing request.')
-      if (Number(current.version) !== Number(receipt.expected_task_version)) {
+      if (Number(current.version) !== Number(receipt.expected_task_version) && !input.allowTaskVersionDrift) {
         this.database.prepare(`
           UPDATE request_receipts SET state = 'unknown', updated_at = ? WHERE request_id = ?
         `).run(new Date().toISOString(), requestId)
         throw new Error('Task changed while the remote action was executing; outcome is unknown.')
       }
 
-      if (input.nextStatus || input.summary || input.active != null) {
+      // Never resurrect a task retired while an allowed-drift terminal action
+      // was executing. The adapter may have delivered the final bytes before
+      // the process disappeared, so its receipt can still have a known outcome.
+      const mayMutateTask = !input.allowTaskVersionDrift || current.active === 1
+      if (mayMutateTask && (input.nextStatus || input.summary || input.active != null)) {
         task = this.updateTaskRow(current, {
           status: input.nextStatus ?? current.status,
           summary: publicText(input.summary, current.summary, 500),
@@ -996,6 +1089,7 @@ export class TaskLedger {
       ).run()
     }
     if (version === 1) this.migrateV1ToV2()
+    if (this.schemaVersion() === 2) this.migrateV2ToV3()
     if (this.schemaVersion() !== SCHEMA_VERSION) {
       throw new Error(`Task ledger did not reach schema version ${SCHEMA_VERSION}.`)
     }
@@ -1103,6 +1197,22 @@ export class TaskLedger {
       `).run(randomUUID())
       this.database.prepare(`
         UPDATE schema_meta SET value = '2' WHERE key = 'schema_version'
+      `).run()
+    })
+  }
+
+  private migrateV2ToV3(): void {
+    this.transaction(() => {
+      this.database.exec(`
+        CREATE TABLE IF NOT EXISTS session_recovery_bindings (
+          agent_id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL CHECK (provider IN ('codex', 'claude', 'antigravity')),
+          session_id TEXT NOT NULL,
+          observed_at TEXT NOT NULL
+        ) STRICT;
+      `)
+      this.database.prepare(`
+        UPDATE schema_meta SET value = '3' WHERE key = 'schema_version'
       `).run()
     })
   }
