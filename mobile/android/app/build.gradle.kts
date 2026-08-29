@@ -22,10 +22,10 @@ android {
         applicationId = "com.agentconsole.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 11
-        versionName = "0.2.0"
+        versionCode = 37
+        versionName = "0.3.25"
 
-        testInstrumentationRunner = "android.test.InstrumentationTestRunner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -68,4 +68,8 @@ dependencies {
     // Bundled ML Kit model: works without a Google Play services scanner module.
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

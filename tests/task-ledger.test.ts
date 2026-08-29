@@ -104,12 +104,37 @@ describe('TaskLedger v3', () => {
     }
   })
 
+  it('rotates the remote event stream once when completion semantics are upgraded', async () => {
+    const databasePath = await ledgerPath()
+    const seeded = new TaskLedger(databasePath)
+    const originalStream = seeded.streamId()
+    seeded.close()
+
+    const legacy = new DatabaseSync(databasePath)
+    legacy.prepare(
+      "DELETE FROM schema_meta WHERE key = 'remote_completion_semantics_version'",
+    ).run()
+    legacy.close()
+
+    const upgraded = new TaskLedger(databasePath)
+    const upgradedStream = upgraded.streamId()
+    expect(upgradedStream).not.toBe(originalStream)
+    upgraded.close()
+
+    const reopened = new TaskLedger(databasePath)
+    expect(reopened.streamId()).toBe(upgradedStream)
+    expect(reopened.storageSettings().schemaVersion).toBe(3)
+    reopened.close()
+  })
+
   it('keeps an interactive CLI actionable after a turn completes and preserves the event cursor', async () => {
     const databasePath = await ledgerPath()
     const ledger = new TaskLedger(databasePath)
     const first = ledger.updateFromSnapshot(snapshot('running', '2026-08-06T20:00:00.000Z')).tasks[0]
     ledger.updateFromSnapshot(snapshot('waiting', '2026-08-06T20:00:01.000Z'))
-    ledger.updateFromSnapshot(snapshot('finished', '2026-08-06T20:00:02.000Z'))
+    const completed = ledger.updateFromSnapshot(snapshot('finished', '2026-08-06T20:00:02.000Z'))
+      .tasks.find((task) => task.active)!
+    expect(completed).toMatchObject({ id: first.id, status: 'completed', active: true })
     const current = ledger.updateFromSnapshot(snapshot('running', '2026-08-06T20:00:03.000Z'))
       .tasks.find((task) => task.active)!
 

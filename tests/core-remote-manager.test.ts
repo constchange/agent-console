@@ -138,11 +138,18 @@ function status(agentId: string): RemoteControlStatus {
   }
 }
 
+function consoleStateWithOneAgent() {
+  const state = createDefaultState()
+  state.agents = state.agents.slice(0, 1)
+  return state
+}
+
 function fakeComponents(initial: RemoteControlStatus): {
   components: CoreRemoteComponents
   grantBatches: RemoteGrantUpdateInput[][]
   closedConnections: string[]
   emit(): void
+  replaceStatus(next: RemoteControlStatus): void
 } {
   let current = initial
   let listener: ((status: RemoteControlStatus) => void) | null = null
@@ -174,6 +181,33 @@ function fakeComponents(initial: RemoteControlStatus): {
     retryDeviceSync: () => current,
     setGrants: (inputs: RemoteGrantUpdateInput[]) => {
       grantBatches.push(inputs)
+      const updatedAt = new Date().toISOString()
+      current = {
+        ...current,
+        devices: current.devices.map((device) => {
+          const updates = inputs.filter((input) => input.deviceId === device.id)
+          if (updates.length === 0) return device
+          const grants = [...device.grants]
+          for (const input of updates) {
+            const index = grants.findIndex((grant) => grant.agentId === input.agentId)
+            const previous = index >= 0 ? grants[index] : null
+            const next = {
+              deviceId: input.deviceId,
+              agentId: input.agentId,
+              canView: input.canView,
+              canMessage: input.canMessage,
+              canInterrupt: input.canInterrupt,
+              canApprove: input.canApprove,
+              revision: (previous?.revision ?? 0) + 1,
+              updatedAt,
+            }
+            if (index >= 0) grants[index] = next
+            else grants.push(next)
+          }
+          return { ...device, grants }
+        }),
+      }
+      listener?.(current)
       return current
     },
     renameWorkstation: () => current,
@@ -204,6 +238,10 @@ function fakeComponents(initial: RemoteControlStatus): {
     grantBatches,
     closedConnections,
     emit: () => listener?.(current),
+    replaceStatus: (next) => {
+      current = next
+      listener?.(current)
+    },
   }
 }
 
@@ -226,7 +264,7 @@ describe('CoreRemoteManager production boundary', () => {
 
   it('starts honestly when config is absent or secure storage is unavailable', async () => {
     const directory = await temporaryDirectory()
-    const consoleState = createDefaultState()
+    const consoleState = consoleStateWithOneAgent()
     const absent = new CoreRemoteManager({
       userDataPath: directory,
       appVersion: '0.5.0',
@@ -287,7 +325,7 @@ describe('CoreRemoteManager production boundary', () => {
 
   it('enforces the ARMED kill switch on every request and stream bridge call', async () => {
     const directory = await temporaryDirectory()
-    const consoleState = createDefaultState()
+    const consoleState = consoleStateWithOneAgent()
     const agentId = consoleState.agents[0].id
     const fake = fakeComponents(status(agentId))
     const manager = new CoreRemoteManager({
@@ -319,7 +357,7 @@ describe('CoreRemoteManager production boundary', () => {
 
   it('intersects active-device grants, fans updates to every active device and binds streams to connectionId', async () => {
     const directory = await temporaryDirectory()
-    const consoleState = createDefaultState()
+    const consoleState = consoleStateWithOneAgent()
     const agentId = consoleState.agents[0].id
     const fake = fakeComponents(status(agentId))
     const published: string[] = []
@@ -368,6 +406,119 @@ describe('CoreRemoteManager production boundary', () => {
     expect(fake.closedConnections).toEqual(['gateway-connection'])
     fake.emit()
     expect(published).toContain('remote.settings')
+    await manager.stop()
+  })
+
+  it('defaults only missing managed-Agent grants and preserves explicit phone restrictions', async () => {
+    const directory = await temporaryDirectory()
+    const consoleState = consoleStateWithOneAgent()
+    const agentId = consoleState.agents[0].id
+    const initial = status(agentId)
+    initial.devices[0] = { ...initial.devices[0], grants: [] }
+    initial.devices[1] = {
+      ...initial.devices[1],
+      grants: [{
+        ...initial.devices[1].grants[0],
+        canView: false,
+        canMessage: false,
+        canInterrupt: false,
+        canApprove: false,
+      }],
+    }
+    const fake = fakeComponents(initial)
+    const manager = new CoreRemoteManager({
+      userDataPath: directory,
+      appVersion: '0.6.21',
+      startedAt: new Date().toISOString(),
+      environment: environment(),
+      componentFactory: async () => fake.components,
+      actions: {} as never,
+      getConsoleState: () => consoleState,
+      publishDesktop: () => undefined,
+    })
+
+    await manager.start()
+    expect(fake.grantBatches).toEqual([[
+      expect.objectContaining({
+        deviceId: deviceOne,
+        agentId,
+        canView: true,
+        canMessage: true,
+        canInterrupt: true,
+        canApprove: true,
+      }),
+    ]])
+    expect(manager.settings().agents[0].permissions).toEqual({
+      viewStatus: false,
+      viewEvents: false,
+      message: false,
+      approve: false,
+      interrupt: false,
+    })
+
+    manager.notifyConsoleSettingsChanged()
+    expect(fake.grantBatches).toHaveLength(1)
+    await manager.stop()
+  })
+
+  it('grants every newly managed Agent and initializes a phone when it becomes active', async () => {
+    const directory = await temporaryDirectory()
+    const consoleState = consoleStateWithOneAgent()
+    const initialAgentId = consoleState.agents[0].id
+    const initial = status(initialAgentId)
+    initial.devices = [initial.devices[0]]
+    const fake = fakeComponents(initial)
+    const manager = new CoreRemoteManager({
+      userDataPath: directory,
+      appVersion: '0.6.21',
+      startedAt: new Date().toISOString(),
+      environment: environment(),
+      componentFactory: async () => fake.components,
+      actions: {} as never,
+      getConsoleState: () => consoleState,
+      publishDesktop: () => undefined,
+    })
+
+    await manager.start()
+    expect(fake.grantBatches).toHaveLength(0)
+
+    const addedAgentId = 'agent-auto-mobile-access'
+    consoleState.agents.push({
+      ...consoleState.agents[0],
+      id: addedAgentId,
+      name: 'New managed Agent',
+      order: consoleState.agents.length,
+    })
+    manager.notifyConsoleSettingsChanged()
+    expect(fake.grantBatches.at(-1)).toEqual([
+      expect.objectContaining({ deviceId: deviceOne, agentId: addedAgentId, canView: true, canMessage: true }),
+    ])
+
+    const afterAgentGrant = fake.components.control.status()
+    fake.replaceStatus({
+      ...afterAgentGrant,
+      devices: [
+        ...afterAgentGrant.devices,
+        {
+          ...status(initialAgentId).devices[1],
+          state: 'pending_sync',
+          grants: [],
+        },
+      ],
+    })
+    const beforeActivation = fake.grantBatches.length
+    fake.replaceStatus({
+      ...fake.components.control.status(),
+      devices: fake.components.control.status().devices.map((device) => (
+        device.id === deviceTwo ? { ...device, state: 'active' } : device
+      )),
+    })
+    expect(fake.grantBatches).toHaveLength(beforeActivation + 1)
+    expect(fake.grantBatches.at(-1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deviceId: deviceTwo, agentId: initialAgentId, canApprove: true }),
+      expect.objectContaining({ deviceId: deviceTwo, agentId: addedAgentId, canApprove: true }),
+    ]))
+    expect(fake.grantBatches.at(-1)).toHaveLength(2)
     await manager.stop()
   })
 })

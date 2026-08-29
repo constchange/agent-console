@@ -99,6 +99,49 @@ export class SessionManager {
 
   constructor(private readonly dependencies: SessionManagerDependencies = defaultDependencies) {}
 
+  async listTmuxSessionNames(): Promise<Set<string>> {
+    if (!await this.dependencies.commandExists('tmux')) return new Set()
+    try {
+      const { stdout } = await this.dependencies.execFile(
+        'tmux',
+        ['list-sessions', '-F', '#{session_name}'],
+        { timeout: 1_500, maxBuffer: 256_000 },
+      )
+      return new Set(stdout.split('\n').map((value) => value.trim()).filter((value) => /^[a-zA-Z0-9_.-]{1,80}$/.test(value)))
+    } catch {
+      // `tmux list-sessions` exits non-zero when no server exists.
+      return new Set()
+    }
+  }
+
+  /**
+   * Creates a brand-new detached tmux session. Unlike ensureTmuxSession this
+   * never attaches to, respawns, or adopts an existing session with the same
+   * name; a late name race is returned as a conflict.
+   */
+  async createNewTmuxSession(
+    agent: AgentConfig,
+    options: EnsureTmuxSessionOptions = {},
+  ): Promise<ActionResult> {
+    if (!agent.tmuxSession || !/^[a-zA-Z0-9_.-]{1,80}$/.test(agent.tmuxSession)) {
+      return { ok: false, action: 'invalid', message: 'A valid tmux session name is required.' }
+    }
+    if (!agent.command.trim()) {
+      return { ok: false, action: 'invalid', message: 'A fixed AI CLI launch command is required.' }
+    }
+    if (!await this.dependencies.commandExists('tmux')) {
+      return { ok: false, action: 'unavailable', message: 'tmux is not installed.' }
+    }
+
+    const pending = this.inFlight.get(agent.tmuxSession)
+    if (pending) return pending
+    const operation = this.createNewLocked(agent, options).finally(() => {
+      if (this.inFlight.get(agent.tmuxSession) === operation) this.inFlight.delete(agent.tmuxSession)
+    })
+    this.inFlight.set(agent.tmuxSession, operation)
+    return operation
+  }
+
   async ensureTmuxSession(
     agent: AgentConfig,
     options: EnsureTmuxSessionOptions = {},
@@ -144,7 +187,13 @@ export class SessionManager {
     const shellCommand = invocation
       ? `exec ${[invocation.executable, ...invocation.args].map(shellQuote).join(' ')}`
       : agent.command.trim()
-        ? `${agent.command}; exec ${shellQuote(shell)}`
+        ? ['codex', 'claude', 'antigravity'].includes(agent.kind)
+          // The provider must own the pane's foreground process identity.
+          // Leaving a non-interactive shell above it makes Linux report that
+          // shell as the foreground process group, so the fail-closed mobile
+          // adapter cannot prove where terminal input will go.
+          ? `exec ${agent.command}`
+          : `${agent.command}; exec ${shellQuote(shell)}`
         : ''
     const commandArgument = shellCommand
       ? `${shellQuote(shell)} -lc ${shellQuote(shellCommand)}`
@@ -211,6 +260,57 @@ export class SessionManager {
       // reason to launch a second one under another name.
       if (await this.hasSession(sessionTarget)) {
         return { ok: true, action: 'exists', message: `${agent.tmuxSession} is already running` }
+      }
+      return { ok: false, action: 'error', message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  private async createNewLocked(
+    agent: AgentConfig,
+    options: EnsureTmuxSessionOptions,
+  ): Promise<ActionResult> {
+    const sessionTarget = `=${agent.tmuxSession}:`
+    if (await this.hasSession(sessionTarget)) {
+      return { ok: false, action: 'conflict', message: `tmux session ${agent.tmuxSession} already exists.` }
+    }
+    const recovery = options.recoveryBinding?.agentId === agent.id
+      && options.recoveryBinding.provider === agent.kind
+      && /^[a-f0-9-]{16,64}$/i.test(options.recoveryBinding.sessionId)
+      ? options.recoveryBinding
+      : null
+    const invocation = recovery ? recoveryInvocation(recovery) : null
+    if (invocation && !await this.dependencies.commandExists(invocation.executable)) {
+      return {
+        ok: false,
+        action: 'unavailable',
+        message: `${invocation.label} is not installed, so its saved session cannot be resumed.`,
+      }
+    }
+    const shell = this.dependencies.shell()
+    // createNewTmuxSession is used only after ConsoleCore has replaced the
+    // client input with one fixed provider executable. `exec` is essential:
+    // Codex/Claude/Gemini/Antigravity must become the pane root instead of a
+    // child of `bash -lc`, otherwise tmux control safely refuses the pane.
+    const shellCommand = invocation
+      ? `exec ${[invocation.executable, ...invocation.args].map(shellQuote).join(' ')}`
+      : `exec ${shellQuote(agent.command.trim())}`
+    const commandArgument = `${shellQuote(shell)} -lc ${shellQuote(shellCommand)}`
+    options.beforeCreate?.()
+    try {
+      await this.dependencies.execFile('tmux', [
+        'new-session',
+        '-d',
+        '-s', agent.tmuxSession,
+        '-c', agent.cwd || os.homedir(),
+        commandArgument,
+      ], { timeout: 4_000 })
+      await this.renameWindow(sessionTarget, agent.name)
+      return invocation
+        ? invocationResult(agent, invocation)
+        : { ok: true, action: 'created', message: `${agent.name} started in tmux session ${agent.tmuxSession}.` }
+    } catch (error) {
+      if (await this.hasSession(sessionTarget)) {
+        return { ok: false, action: 'conflict', message: `tmux session ${agent.tmuxSession} was created by another process.` }
       }
       return { ok: false, action: 'error', message: error instanceof Error ? error.message : String(error) }
     }

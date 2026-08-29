@@ -72,9 +72,24 @@ describe('status inference', () => {
     const sleepingCodex = processInfo({ processState: 'Sl+', cpu: 0.1 })
     expect(inferStatus(sleepingCodex, '', 'codex', null, 0, true)).toBe('running')
     expect(inferStatus(sleepingCodex, 'Previous task completed successfully', 'codex', null, 0, true)).toBe('running')
-    expect(inferStatus(sleepingCodex, '', 'codex', null, 0, false)).toBe('idle')
+    expect(inferStatus(sleepingCodex, '', 'codex', null, 0, false)).toBe('finished')
     expect(inferStatus({ ...sleepingCodex, kind: 'claude' }, '', 'claude', null, 0, true)).toBe('running')
     expect(inferStatus({ ...sleepingCodex, kind: 'antigravity' }, '', 'antigravity', null, 0, true)).toBe('running')
+  })
+
+  it('does not let stale pane text, recent tmux activity, or CPU hide a provider completion', () => {
+    const apparentlyBusy = processInfo({ processState: 'R+', cpu: 24 })
+    const recentActivity = Date.now() / 1_000
+    for (const kind of ['codex', 'claude', 'antigravity'] as const) {
+      expect(inferStatus(
+        { ...apparentlyBusy, kind },
+        'Thinking about an earlier tool call and waiting for input',
+        kind,
+        null,
+        recentActivity,
+        false,
+      )).toBe('finished')
+    }
   })
 
   it('honors a manual override', () => {

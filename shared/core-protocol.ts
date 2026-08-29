@@ -3,6 +3,7 @@ import type {
   AgentConfig,
   ConsoleState,
   CoreHealth,
+  CreateAgentInput,
   RuntimeSnapshot,
 } from './types'
 import type {
@@ -21,7 +22,7 @@ import type {
   RemoteEventStreamPollResult,
 } from './remote-validation'
 
-export const CORE_PROTOCOL_VERSION = 7
+export const CORE_PROTOCOL_VERSION = 8
 export const CORE_MAX_MESSAGE_BYTES = 1024 * 1024
 export const CORE_EVENT_NOTIFICATION = 'core.event' as const
 
@@ -63,6 +64,7 @@ export const DESKTOP_CORE_METHODS = [
   'core.flush',
   'config.get',
   'config.commit',
+  'agent.create',
   'runtime.get',
   'runtime.refresh',
   'terminal.open',
@@ -222,6 +224,19 @@ export interface CoreConfigResult {
 export interface CoreConfigCommitParams {
   expectedRevision: string
   state: ConsoleState
+}
+
+export interface CoreCreateAgentParams {
+  expectedRevision?: string
+  input: CreateAgentInput
+}
+
+export interface CoreCreatedAgent {
+  agent: AgentConfig
+  preparation: ActionResult
+  mobileAccessGranted: boolean
+  state: ConsoleState
+  stateRevision: string
 }
 
 export interface CorePreparedAgent {

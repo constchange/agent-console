@@ -120,6 +120,7 @@ describe('Mobile Remote desktop settings', () => {
     expect(markup).toContain('Revoke')
     expect(markup).toContain('Product Planner')
     expect(markup).toContain('aria-label="Product Planner: Approve"')
+    expect(markup).toContain('shared with every active paired phone by default')
   })
 
   it('offers a paste fallback without putting the one-time pairing secret in renderer markup', () => {

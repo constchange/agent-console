@@ -246,6 +246,7 @@ export class CoreRemoteManager {
   private initialized = false
   private nickname = ''
   private checks = defaultChecks()
+  private reconcilingManagedAgentAccess = false
 
   constructor(private readonly options: CoreRemoteManagerOptions) {
     if (!path.isAbsolute(options.userDataPath)) throw new Error('Core user-data path must be absolute.')
@@ -282,7 +283,10 @@ export class CoreRemoteManager {
         safeStorage: this.options.safeStorage ?? null,
         actions: this.options.actions,
       })
-      this.unsubscribeControl = this.components.control.subscribe(() => this.publishSettings())
+      this.unsubscribeControl = this.components.control.subscribe(() => {
+        this.reconcileManagedAgentAccess()
+        this.publishSettings()
+      })
       try {
         await this.components.control.initialize()
       } catch (error) {
@@ -589,7 +593,68 @@ export class CoreRemoteManager {
   }
 
   notifyConsoleSettingsChanged(): void {
+    this.reconcileManagedAgentAccess()
     this.publishSettings()
+  }
+
+  /**
+   * New Agents are immediately usable from already-paired owner devices.
+   * This is intentionally invoked only by Core after the Agent record has
+   * been durably accepted; it does not expose a general remote grant API.
+   */
+  grantNewAgent(agentId: string): boolean {
+    return this.reconcileManagedAgentAccess([agentId])
+  }
+
+  /**
+   * A managed Agent is visible and actionable from every active owner device
+   * unless the user has already saved an explicit grant for that device and
+   * Agent. An all-false grant is therefore a durable manual opt-out, while a
+   * missing row means that the default has not been initialized yet.
+   *
+   * Reconciliation runs after configuration changes and device activation. It
+   * only inserts missing rows, so periodic status updates can never undo a
+   * manual restriction. Batches retain the RemoteControlService safety bound.
+   */
+  private reconcileManagedAgentAccess(agentIds?: readonly string[]): boolean {
+    const components = this.components
+    if (!components || this.reconcilingManagedAgentAccess) return true
+    const managedIds = new Set(this.options.getConsoleState().agents.map((agent) => agent.id))
+    const requestedIds = agentIds == null
+      ? [...managedIds]
+      : [...new Set(agentIds)].filter((agentId) => managedIds.has(agentId))
+    if (requestedIds.length === 0) return true
+
+    const activeDevices = components.control.status().devices.filter((device) => device.state === 'active')
+    const missing: RemoteGrantUpdateInput[] = []
+    for (const device of activeDevices) {
+      const existing = new Set(device.grants.map((grant) => grant.agentId))
+      for (const agentId of requestedIds) {
+        if (existing.has(agentId)) continue
+        missing.push({
+          deviceId: device.id,
+          agentId,
+          canView: true,
+          canMessage: true,
+          canInterrupt: true,
+          canApprove: true,
+        })
+      }
+    }
+    if (missing.length === 0) return true
+
+    this.reconcilingManagedAgentAccess = true
+    try {
+      for (let offset = 0; offset < missing.length; offset += 256) {
+        components.control.setGrants(missing.slice(offset, offset + 256))
+      }
+      return true
+    } catch (error) {
+      console.error('Console Core could not initialize default mobile access for managed Agents', error)
+      return false
+    } finally {
+      this.reconcilingManagedAgentAccess = false
+    }
   }
 
   private health(): RemoteHealth {

@@ -36,10 +36,14 @@ function detectedPid(agent: RuntimeAgent): number | null {
   return Number.isSafeInteger(candidate) && Number(candidate) > 1 ? Number(candidate) : null
 }
 
-function sessionIdLabel(kind: RuntimeAgent['kind']): string {
-  if (kind === 'codex') return 'Codex UUID'
-  if (kind === 'claude') return 'Claude session ID'
-  if (kind === 'antigravity') return 'Antigravity conversation ID'
+function sessionIdLabel(agent: RuntimeAgent): string {
+  if (agent.kind === 'codex') return 'Codex UUID'
+  if (agent.kind === 'claude') return 'Claude session ID'
+  if (agent.kind === 'antigravity') {
+    return agent.command.trim().split(/\s+/, 1)[0]?.split('/').at(-1)?.toLowerCase() === 'gemini'
+      ? 'Gemini session ID'
+      : 'Antigravity conversation ID'
+  }
   return 'Session ID'
 }
 
@@ -65,7 +69,7 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
         <div className="agent-card__accent" style={{ background: project.color }} />
         <header className="agent-card__header">
           <div className="agent-identity">
-            <ProviderLogo kind={agent.kind} />
+            <ProviderLogo kind={agent.kind} command={agent.command} />
             <div>
               <div className="agent-project-name" style={{ color: project.color }}>{project.name}</div>
               <div className="agent-title-row">
@@ -98,7 +102,7 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
             <dd title={workingDirectory}>{workingDirectory ? shortPath(workingDirectory, i18n) : '—'}</dd>
           </div>
           <div className="ai-card__session-id">
-            <dt>{t(sessionIdLabel(agent.kind))}</dt>
+            <dt>{t(sessionIdLabel(agent))}</dt>
             <dd title={sessionId}>{sessionId || '—'}</dd>
           </div>
         </dl>
@@ -138,7 +142,7 @@ export function AgentCard({ agent, project, onOpen, onCloseTerminal, onEdit, onD
       <div className="agent-card__accent" style={{ background: project.color }} />
       <header className="agent-card__header">
         <div className="agent-identity">
-          <ProviderLogo kind={agent.kind} />
+          <ProviderLogo kind={agent.kind} command={agent.command} />
           <div>
             <div className="agent-project-name" style={{ color: project.color }}>{project.name}</div>
             <div className="agent-title-row">

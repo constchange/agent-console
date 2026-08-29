@@ -83,6 +83,14 @@ export function inferStatus(
   const tail = lastOutput.trim().split('\n').slice(-8).join('\n').toLowerCase()
   const errorTail = tail.replace(/(?:没有|并无|未|不存在)(?:发生|发现)?(?:任何)?(?:致命|严重)?错误/g, '')
   if (processInfo.processState.includes('Z')) return 'error'
+
+  // A provider-owned turn-complete event is stronger evidence than the
+  // interactive CLI process state, CPU usage, tmux activity time, or stale
+  // words left on screen. The CLI deliberately stays alive at its prompt, so
+  // falling through to the generic idle/running heuristics would discard the
+  // completion and make every finished mobile card look permanently active.
+  if (isAiCliKind(kind) && aiTaskActive === false) return 'finished'
+
   if (
     /\b(fatal|panic|uncaught exception|unhandled rejection)\b|traceback \(most recent call last\)|致命错误|严重错误|未捕获异常|未处理(?:的)?(?:异常|拒绝)|(?:任务|执行|构建|测试)失败|(?:共\s*)?[1-9]\d*\s*(?:个|项|例)?\s*(?:测试|用例)?失败|失败\s*[1-9]\d*\s*(?:个|项|例)?|发生错误|连接被拒绝/.test(errorTail)
   ) {

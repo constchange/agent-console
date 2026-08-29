@@ -361,7 +361,7 @@ export function RemoteControlSettingsView({ state, busyAction, error, actions }:
             </div>
           </Section>
 
-          <Section icon={<ShieldCheck size={17} />} title={t('Agent permissions')} description={t('New Agents are hidden from phones. Live tmux frames require explicit view permission and a verified AI CLI binding.')}>
+          <Section icon={<ShieldCheck size={17} />} title={t('Agent permissions')} description={t('Managed Agents are shared with every active paired phone by default. Turn off individual permissions here to restrict access; live terminal frames still require a verified AI CLI binding.')}>
             {state.agents.length === 0
               ? <div className="remote-empty"><ShieldCheck size={21} /><div><strong>{t('No Agent permissions yet')}</strong><small>{t('Add an Agent to a Project before allowing phone access.')}</small></div></div>
               : <div className="remote-permission-table">

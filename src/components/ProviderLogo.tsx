@@ -9,6 +9,7 @@ type ProviderLogoVariant = 'card' | 'tree'
 
 interface ProviderLogoProps {
   kind: AgentKind
+  command?: string
   variant?: ProviderLogoVariant
 }
 
@@ -22,21 +23,27 @@ interface ProviderLogoStyle extends CSSProperties {
   '--provider-logo-mask': string
 }
 
-function providerMetadata(kind: AgentKind): ProviderMetadata {
+function providerMetadata(kind: AgentKind, command = ''): ProviderMetadata {
   switch (kind) {
     case 'codex':
       return { key: 'openai', label: 'OpenAI · Codex', logo: openAiLogo }
     case 'claude':
       return { key: 'anthropic', label: 'Anthropic · Claude', logo: claudeLogo }
     case 'antigravity':
-      return { key: 'google', label: 'Google · Gemini / Antigravity', logo: geminiLogo }
+      return {
+        key: 'google',
+        label: command.trim().split(/\s+/, 1)[0]?.split('/').at(-1)?.toLowerCase() === 'gemini'
+          ? 'Google · Gemini CLI'
+          : 'Google · Antigravity CLI',
+        logo: geminiLogo,
+      }
     default:
       return { key: 'local', label: 'Local process', logo: localTerminalLogo }
   }
 }
 
-export function ProviderLogo({ kind, variant = 'card' }: ProviderLogoProps) {
-  const provider = providerMetadata(kind)
+export function ProviderLogo({ kind, command, variant = 'card' }: ProviderLogoProps) {
+  const provider = providerMetadata(kind, command)
   const style: ProviderLogoStyle = {
     '--provider-logo-mask': `url("${provider.logo}")`,
   }

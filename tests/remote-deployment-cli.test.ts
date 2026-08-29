@@ -57,12 +57,16 @@ afterEach(() => {
 describe('Remote deployment CLI', () => {
   it('packages a discoverable deb command with bounded install/remove hooks', () => {
     const packageJson = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-    expect(packageJson.version).toBe('0.6.13')
+    expect(packageJson.version).toBe('0.6.27')
     expect(packageJson.build.deb).toMatchObject({
       depends: expect.arrayContaining(['autossh', 'wmctrl', 'xdotool', 'libgtk-3-0', 'libnss3', 'xdg-utils', 'libsecret-1-0']),
       afterInstall: 'resources/remote/deb/after-install.tpl',
       afterRemove: 'resources/remote/deb/after-remove.tpl',
     })
+    expect(packageJson.build.afterPack).toBe('scripts/after-pack.cjs')
+    const afterPack = readFileSync(path.join(root, 'scripts', 'after-pack.cjs'), 'utf8')
+    expect(afterPack).toContain("executable ? 0o755 : 0o644")
+    expect(afterPack).toContain('process.umask(0o022)')
     const launcher = readFileSync(path.join(root, 'resources', 'remote', 'bin', 'agent-console-remote'), 'utf8')
     const afterInstall = readFileSync(path.join(root, 'resources', 'remote', 'deb', 'after-install.tpl'), 'utf8')
     const afterRemove = readFileSync(path.join(root, 'resources', 'remote', 'deb', 'after-remove.tpl'), 'utf8')

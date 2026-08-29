@@ -22,6 +22,8 @@ import type {
   AgentKind,
   AgentStatus,
   ConsoleSettings,
+  CreateAgentInput,
+  CreatableAiCli,
   CoreConnectionPhase,
   CoreConnectionState,
   CoreHealth,
@@ -40,6 +42,108 @@ import { RemoteControlSettings } from './RemoteControlSettings'
 const KINDS: AgentKind[] = ['codex', 'claude', 'antigravity', 'backend', 'worker', 'python', 'node', 'docker', 'tmux', 'terminal', 'process']
 const TERMINALS: TerminalApp[] = ['auto', 'ghostty', 'gnome-terminal', 'kitty', 'konsole', 'xfce4-terminal', 'x-terminal-emulator']
 const STATUSES: AgentStatus[] = ['thinking', 'running', 'waiting', 'idle', 'finished', 'error', 'stopped', 'offline']
+const CREATABLE_CLIS: Array<{ value: CreatableAiCli; label: string }> = [
+  { value: 'codex', label: 'OpenAI · Codex CLI' },
+  { value: 'claude', label: 'Anthropic · Claude Code' },
+  { value: 'gemini', label: 'Google · Gemini CLI' },
+  { value: 'antigravity', label: 'Google · Antigravity CLI' },
+]
+
+interface AgentCreatorProps {
+  projects: Project[]
+  initialProjectId?: string
+  homeDirectory: string
+  onCreate: (input: CreateAgentInput) => Promise<void>
+  onClose: () => void
+}
+
+export function AgentCreator({ projects, initialProjectId, homeDirectory, onCreate, onClose }: AgentCreatorProps) {
+  const { t } = useI18n()
+  const initialProject = projects.find((project) => project.id === initialProjectId) ?? projects[0]
+  const [draft, setDraft] = useState<CreateAgentInput>({
+    projectId: initialProject?.id ?? '',
+    name: '',
+    cli: 'codex',
+    tmuxSession: '',
+    cwd: '',
+    goal: '',
+    note: '',
+    recoverySessionId: '',
+    autoStart: true,
+  })
+  const [customTmux, setCustomTmux] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const update = <K extends keyof CreateAgentInput>(key: K, value: CreateAgentInput[K]) => {
+    setDraft((current) => ({ ...current, [key]: value }))
+  }
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (busy || !draft.projectId || !draft.name.trim()) return
+    const tmuxSession = customTmux ? draft.tmuxSession.trim() : ''
+    if (customTmux && !/^[a-zA-Z0-9_.-]{1,80}$/.test(tmuxSession)) {
+      setError(t('tmux session names may only use letters, numbers, dot, dash, and underscore.'))
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await onCreate({
+        ...draft,
+        name: draft.name.trim(),
+        tmuxSession,
+        cwd: draft.cwd.trim(),
+        goal: draft.goal.trim(),
+        note: draft.note.trim(),
+        recoverySessionId: (draft.recoverySessionId ?? '').trim(),
+      })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={t('Create Agent')}
+      subtitle={t('Create a new AI CLI inside its own persistent tmux session.')}
+      onClose={busy ? () => undefined : onClose}
+      size="large"
+    >
+      <form className="editor-form" onSubmit={(event) => void submit(event)}>
+        <section className="form-section">
+          <div className="form-section__title"><span>01</span><div><strong>{t('Identity')}</strong><small>{t('Choose the Project and AI CLI provider')}</small></div></div>
+          <div className="form-grid form-grid--identity">
+            <label><span>{t('Name')}</span><input required autoFocus maxLength={100} value={draft.name} placeholder={t('For example: Release review')} onChange={(event) => update('name', event.target.value)} /></label>
+            <label><span>{t('Project')}</span><select value={draft.projectId} onChange={(event) => update('projectId', event.target.value)}>{projects.map((project) => <option key={project.id} value={project.id}>{project.emoji} {project.name}</option>)}</select></label>
+            <label className="field-span-2"><span>{t('AI CLI')}</span><select value={draft.cli} onChange={(event) => update('cli', event.target.value as CreatableAiCli)}>{CREATABLE_CLIS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select><small>{t('Only this fixed CLI command can be launched; arbitrary shell commands are not accepted.')}</small></label>
+            <label className="field-span-2"><span>{t('Restore session UUID (optional)')}</span><input maxLength={64} value={draft.recoverySessionId ?? ''} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" disabled={draft.cli === 'gemini'} onChange={(event) => update('recoverySessionId', event.target.value)} /><small>{draft.cli === 'gemini' ? t('Gemini CLI does not share Antigravity conversation IDs.') : t('Core verifies this identifier in the selected provider’s local history before starting tmux.')}</small></label>
+            <label className="field-span-2"><span>{t('Goal')}</span><textarea rows={2} maxLength={4000} value={draft.goal} onChange={(event) => update('goal', event.target.value)} /></label>
+            <label className="field-span-2"><span>{t('Note')}</span><textarea rows={2} maxLength={4000} value={draft.note} onChange={(event) => update('note', event.target.value)} /></label>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <div className="form-section__title"><span>02</span><div><strong>{t('tmux workspace')}</strong><small>{t('The CLI starts detached and survives a closed terminal window')}</small></div></div>
+          <div className="form-grid">
+            <label className="field-span-2"><span>{t('Working directory')}</span><input maxLength={1000} value={draft.cwd} placeholder={homeDirectory || '/home/you'} onChange={(event) => update('cwd', event.target.value)} /><small>{t('Leave empty to use the Mint user home directory. The folder must already exist.')}</small></label>
+          </div>
+          <label className="toggle-row"><input type="checkbox" checked={customTmux} onChange={(event) => setCustomTmux(event.target.checked)} /><span><strong>{t('Enter a custom tmux name')}</strong><small>{t('Otherwise Core allocates a readable name that does not conflict with configured or running sessions.')}</small></span></label>
+          {customTmux && <div className="form-grid"><label className="field-span-2"><span>{t('tmux session')}</span><input required maxLength={80} value={draft.tmuxSession} placeholder="release-review" onChange={(event) => update('tmuxSession', event.target.value)} /></label></div>}
+          <label className="toggle-row"><input type="checkbox" checked={draft.autoStart} onChange={(event) => update('autoStart', event.target.checked)} /><span><strong>{t('Include in workspace restore')}</strong><small>{t('Start or open this Agent when the Project is restored.')}</small></span></label>
+        </section>
+
+        {error && <div className="form-error" role="alert"><CircleAlert size={15} /> {t(error)}</div>}
+        <footer className="editor-actions">
+          <span />
+          <div><button type="button" className="action-button" disabled={busy} onClick={onClose}>{t('Cancel')}</button><button type="submit" className="action-button action-button--primary" disabled={busy || projects.length === 0}>{busy ? t('Creating…') : t('Create and start')}</button></div>
+        </footer>
+      </form>
+    </Modal>
+  )
+}
 
 interface AgentEditorProps {
   projects: Project[]

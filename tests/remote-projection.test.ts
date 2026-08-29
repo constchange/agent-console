@@ -3,12 +3,12 @@ import type { ConsoleState, RuntimeSnapshot } from '../shared/types'
 import { createRemoteDashboard } from '../core/remote-projection'
 
 describe('remote-safe projection', () => {
-  it('projects only the active task and omits local control/process details', () => {
+  it('projects reviewed display metadata and omits commands/private process details', () => {
     const snapshot: RuntimeSnapshot = {
       capturedAt: '2026-08-06T20:00:00.000Z',
       agents: [{
         id: 'agent-1', projectId: 'project-1', name: 'Agent', emoji: '◆', color: '#55a6ff', kind: 'codex',
-        terminalTitle: 'private', terminalApp: 'auto', tmuxSession: 'secret-pane', command: 'codex --secret',
+        terminalTitle: 'Agent terminal', terminalApp: 'auto', tmuxSession: 'codex-work', command: 'codex --secret',
         cwd: '/home/user/private', matchPattern: 'secret', logPath: '/home/user/private.log', autoStart: true,
         note: 'private note', goal: 'private manual goal',
         order: 0, pid: 9999, detectedPid: 1234, statusOverride: null, cpu: 1, memory: 2, runtimeSeconds: 3, status: 'waiting',
@@ -44,12 +44,13 @@ describe('remote-safe projection', () => {
       createdAt: snapshot.capturedAt, updatedAt: snapshot.capturedAt,
     }], {
       streamId: 'stream-1', oldestAvailableSeq: 1, latestSeq: 8,
-    }, () => ({ view: true, viewEvents: true, terminal: true, recover: false, message: true, approve: false, interrupt: true }))
+    }, () => ({ view: true, viewEvents: true, manage: true, terminal: true, recover: false, message: true, approve: false, interrupt: true }))
 
     expect(safe.agents[0]).toMatchObject({
-      id: 'agent-1', projectId: 'project-1', name: 'Agent', status: 'needs_attention',
+      id: 'agent-1', projectId: 'project-1', name: 'Agent', displayName: 'Agent terminal', status: 'needs_attention',
       pid: 1234, sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      kind: 'codex', workingDirectory: '/workspace/provider-recorded', note: 'private note', goal: 'private live goal',
+      tmuxSession: 'codex-work',
+      kind: 'codex', cli: 'codex', workingDirectory: '/workspace/provider-recorded', note: 'private note', goal: 'private live goal',
       firstPrompt: 'private first prompt', latestPrompt: 'private latest prompt',
       lastCompletedResponse: 'private completed response',
       task: { id: 'task-1', version: 4 },
@@ -57,7 +58,7 @@ describe('remote-safe projection', () => {
     expect(safe.groups).toEqual([{ id: 'group-1', name: 'AI products', order: 0 }])
     expect(safe.projects).toMatchObject([{ id: 'project-1', groupId: 'group-1', name: 'Console' }])
     const json = JSON.stringify(safe)
-    for (const secret of ['command', 'logPath', 'matchPattern', 'tmuxSession', 'private output', 'secret-pane', 'private manual goal']) {
+    for (const secret of ['command', 'logPath', 'matchPattern', 'private output', 'private manual goal']) {
       expect(json).not.toContain(secret)
     }
   })
@@ -89,7 +90,7 @@ describe('remote-safe projection', () => {
     }
     const result = createRemoteDashboard(snapshot, state, [], {
       streamId: 'stream', oldestAvailableSeq: 1, latestSeq: 0,
-    }, () => ({ view: true, viewEvents: true, terminal: false, recover: false, message: false, approve: false, interrupt: false }))
+    }, () => ({ view: true, viewEvents: true, manage: true, terminal: false, recover: false, message: false, approve: false, interrupt: false }))
 
     expect(result.agents[0]).toMatchObject({
       createdAt: '2026-08-06T19:50:00.000Z',

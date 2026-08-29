@@ -132,6 +132,35 @@ describe('SessionRecoveryResolver', () => {
       .resolves.toMatchObject({ provider: 'antigravity', sessionId: antigravityId })
   })
 
+  it('verifies exact provider IDs, including an Antigravity DB-only conversation', async () => {
+    const directories = await fixture()
+    const codexId = '11111111-1111-4111-8111-111111111111'
+    const claudeId = '22222222-2222-4222-8222-222222222222'
+    const antigravityId = '33333333-3333-4333-8333-333333333333'
+    await writeFile(path.join(directories.codex, `rollout-${codexId}.jsonl`), '{}\n')
+    const claudeProject = path.join(directories.claude, '-workspace-project')
+    await mkdir(claudeProject)
+    await writeFile(path.join(claudeProject, `${claudeId}.jsonl`), '{}\n')
+    const conversations = path.join(directories.root, 'conversations')
+    await mkdir(conversations)
+    await writeFile(path.join(conversations, `${antigravityId}.db`), 'provider-owned-db')
+
+    const resolver = new SessionRecoveryResolver({
+      codexSessionRoots: [directories.codex],
+      codexStateDatabasePath: path.join(directories.root, 'missing-state.sqlite'),
+      claudeProjectsRoot: directories.claude,
+      antigravityBrainRoot: directories.antigravity,
+      cacheMilliseconds: 0,
+    })
+    await expect(resolver.resolveExact('codex', codexId))
+      .resolves.toEqual({ provider: 'codex', sessionId: codexId, matchedBy: 'local-history' })
+    await expect(resolver.resolveExact('claude', claudeId))
+      .resolves.toEqual({ provider: 'claude', sessionId: claudeId, matchedBy: 'local-history' })
+    await expect(resolver.resolveExact('antigravity', antigravityId))
+      .resolves.toEqual({ provider: 'antigravity', sessionId: antigravityId, matchedBy: 'local-history' })
+    await expect(resolver.resolveExact('codex', antigravityId)).resolves.toBeNull()
+  })
+
   it('fails closed when equally strong conversations or only a generic Agent name are available', async () => {
     const directories = await fixture()
     for (const id of [

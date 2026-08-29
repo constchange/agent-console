@@ -4,14 +4,36 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AiSessionSummary, ProcessInfo } from '../../shared/types'
-import type { RemoteHistoryProvider } from '../../shared/remote-protocol'
+import type {
+  RemoteHistoryDirection,
+  RemoteHistoryFilter,
+  RemoteHistoryProvider,
+  RemoteMessageDocumentSelector,
+} from '../../shared/remote-protocol'
 import { CodexSessionInspector } from './codex-session-inspector'
-import { readSessionHistoryPage, type SessionHistoryPage } from './session-history-reader'
+import {
+  readSessionHistorySourcePage,
+  readSessionMessageDocumentFromSource,
+  type SessionHistoryPage,
+  type SessionHistorySource,
+  type SessionMessageDocument,
+} from './session-history-reader'
+import {
+  ANTIGRAVITY_DATABASE_CURSOR_BASE,
+  isAntigravityDatabaseHistoryId,
+  readAntigravityDatabaseHistoryPage,
+  readAntigravityDatabaseMessageDocument,
+} from './antigravity-database-history-reader'
 
 const HEAD_BYTES = 2 * 1024 * 1024
 const TAIL_BYTES = 4 * 1024 * 1024
 const METADATA_BYTES = 256 * 1024
 const SESSION_ID_PATTERN = /^[a-f0-9-]{16,64}$/i
+const MESSAGE_DOCUMENT_CHUNK_UNITS = 96_000
+// Match the product's one-document cache contract. A second selection evicts
+// the prior full message; an in-flight client can still re-read its concrete
+// history ID safely if another device switches the Core cache meanwhile.
+const MESSAGE_DOCUMENT_CACHE_LIMIT = 1
 const SYNTHETIC_CONTEXT_BLOCK = /<(environment_context|permissions|permissions_instructions|collaboration_mode|apps_instructions|plugins_instructions|skills_instructions|system-reminder)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi
 
 export interface AiRuntimeSession {
@@ -19,6 +41,17 @@ export interface AiRuntimeSession {
   sessionId: string | null
   /** `null` means that the provider did not expose a lifecycle signal. */
   taskActive: boolean | null
+}
+
+export interface SessionMessageDocumentChunk {
+  messageId: `history-${number}`
+  role: 'user' | 'assistant'
+  timestamp: string | null
+  fingerprint: string
+  cursor: number
+  content: string
+  nextCursor: number | null
+  complete: boolean
 }
 
 interface FileSnapshot {
@@ -513,17 +546,33 @@ export class AntigravitySessionInspector {
   async inspectSession(sessionIdValue: string): Promise<AiRuntimeSession | null> {
     if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
     const sessionId = sessionIdValue.toLowerCase()
-    const sessionPath = path.join(
-      this.appDataRoot,
-      'brain',
-      sessionId,
-      '.system_generated',
-      'logs',
-      'transcript.jsonl',
-    )
+    const sessionPath = await this.historyFile(sessionId)
+      ?? path.join(this.appDataRoot, 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl')
     const cached = this.cache.get(sessionPath)
     const version = await fileVersion(sessionPath)
-    if (!version) return emptyRuntime(sessionId, await this.sessionCreatedAt(sessionId))
+    if (!version) {
+      const databasePath = await this.historyDatabase(sessionId)
+      if (!databasePath) return emptyRuntime(sessionId, await this.sessionCreatedAt(sessionId))
+      const [oldest, newest] = await Promise.all([
+        readAntigravityDatabaseHistoryPage(databasePath, null, 20, 'forward'),
+        readAntigravityDatabaseHistoryPage(databasePath, null, 20, 'backward'),
+      ])
+      const firstPrompt = oldest?.entries.find((entry) => entry.role === 'user')?.text ?? ''
+      const latestPrompt = [...(newest?.entries ?? [])].reverse().find((entry) => entry.role === 'user')?.text ?? ''
+      const lastResponse = [...(newest?.entries ?? [])].reverse().find((entry) => entry.role === 'assistant')?.text ?? ''
+      return {
+        summary: {
+          createdAt: await this.sessionCreatedAt(sessionId),
+          workingDirectory: '',
+          firstPrompt: firstCharacters(firstPrompt, 50),
+          latestPrompt: firstCharacters(latestPrompt, 50),
+          lastCompletedResponse: lastCharacters(lastResponse, 50),
+          goal: '',
+        },
+        sessionId,
+        taskActive: null,
+      }
+    }
     let value: AiRuntimeSession
     if (cached && cached.size === version.size && cached.modifiedAt === version.modifiedAt) {
       value = structuredClone(cached.value)
@@ -542,15 +591,29 @@ export class AntigravitySessionInspector {
   /** Resolves the deterministic provider-owned Antigravity transcript. */
   async historyFile(sessionIdValue: string): Promise<string | null> {
     if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
-    const candidate = path.join(
+    const logsRoot = path.join(
       this.appDataRoot,
       'brain',
       sessionIdValue.toLowerCase(),
       '.system_generated',
       'logs',
-      'transcript.jsonl',
     )
-    return await fileVersion(candidate) ? candidate : null
+    for (const name of ['transcript.jsonl', 'transcript_full.jsonl']) {
+      const candidate = path.join(logsRoot, name)
+      if (await fileVersion(candidate)) return candidate
+    }
+    return null
+  }
+
+  /** Provider-owned trajectory DB fallback used when Agy's derived JSONL is absent. */
+  async historyDatabase(sessionIdValue: string): Promise<string | null> {
+    if (!SESSION_ID_PATTERN.test(sessionIdValue)) return null
+    const candidate = path.join(this.conversationsRoot, `${sessionIdValue.toLowerCase()}.db`)
+    try {
+      return (await fs.stat(candidate)).isFile() ? candidate : null
+    } catch {
+      return null
+    }
   }
 
   private async sessionCreatedAt(sessionId: string): Promise<string | null> {
@@ -600,6 +663,8 @@ export class AntigravitySessionInspector {
 }
 
 export class AiSessionInspector {
+  private readonly historySources = new Map<string, SessionHistorySource>()
+  private readonly messageDocuments = new Map<string, SessionMessageDocument>()
   private readonly codex: CodexSessionInspector
   private readonly claude: ClaudeSessionInspector
   private readonly antigravity: AntigravitySessionInspector
@@ -661,16 +726,137 @@ export class AiSessionInspector {
   async historyPage(
     provider: RemoteHistoryProvider,
     sessionId: string,
-    before: number | null,
+    cursor: number | null,
     limit: number,
+    direction: RemoteHistoryDirection = 'backward',
+    filter: RemoteHistoryFilter = 'all',
+    query: string | null = null,
   ): Promise<SessionHistoryPage | null> {
-    const filePath = provider === 'codex'
-      ? await this.codex.historyFile(sessionId)
-      : provider === 'claude'
-        ? await this.claude.historyFile(sessionId)
-        : await this.antigravity.historyFile(sessionId)
-    return filePath
-      ? readSessionHistoryPage(filePath, provider, before, limit)
-      : null
+    const cacheKey = `${provider}:${sessionId.toLowerCase()}`
+    if (provider === 'antigravity' && cursor != null && cursor >= ANTIGRAVITY_DATABASE_CURSOR_BASE) {
+      const databasePath = await this.antigravity.historyDatabase(sessionId)
+      return databasePath
+        ? readAntigravityDatabaseHistoryPage(databasePath, cursor, limit, direction, filter, query)
+        : null
+    }
+    let source = this.historySources.get(cacheKey) ?? null
+    if (!source) {
+      source = await this.resolveHistorySource(provider, sessionId)
+      if (source) this.rememberHistorySource(cacheKey, source)
+    }
+    if (!source) {
+      const databasePath = provider === 'antigravity'
+        ? await this.antigravity.historyDatabase(sessionId)
+        : null
+      return databasePath
+        ? readAntigravityDatabaseHistoryPage(databasePath, cursor, limit, direction, filter, query)
+        : null
+    }
+    let page = await readSessionHistorySourcePage(source, provider, cursor, limit, direction, filter, query)
+    if (page) return page
+
+    // Provider upgrades can rotate or relocate a transcript between taps.
+    // Drop the cached approved path and resolve it once more before reporting
+    // unavailability; the bounded reader itself also retries transient opens.
+    this.historySources.delete(cacheKey)
+    source = await this.resolveHistorySource(provider, sessionId)
+    if (!source) {
+      const databasePath = provider === 'antigravity'
+        ? await this.antigravity.historyDatabase(sessionId)
+        : null
+      return databasePath
+        ? readAntigravityDatabaseHistoryPage(databasePath, cursor, limit, direction, filter, query)
+        : null
+    }
+    this.rememberHistorySource(cacheKey, source)
+    page = await readSessionHistorySourcePage(source, provider, cursor, limit, direction, filter, query)
+    return page
   }
+
+  async messageDocument(
+    provider: RemoteHistoryProvider,
+    sessionId: string,
+    selector: RemoteMessageDocumentSelector,
+    cursor: number,
+  ): Promise<SessionMessageDocumentChunk | null> {
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || selector === 'latest' && cursor !== 0) return null
+    const cachePrefix = `${provider}:${sessionId.toLowerCase()}:`
+    let document = selector === 'latest'
+      ? null
+      : this.messageDocuments.get(`${cachePrefix}${selector}`) ?? null
+    if (!document) {
+      if (provider === 'antigravity' && selector !== 'latest' && isAntigravityDatabaseHistoryId(selector)) {
+        const databasePath = await this.antigravity.historyDatabase(sessionId)
+        if (!databasePath) return null
+        document = await readAntigravityDatabaseMessageDocument(databasePath, selector)
+        if (!document) return null
+      }
+      const cacheKey = `${provider}:${sessionId.toLowerCase()}`
+      if (!document) {
+        let source = this.historySources.get(cacheKey) ?? await this.resolveHistorySource(provider, sessionId)
+        if (source) this.rememberHistorySource(cacheKey, source)
+        document = source ? await readSessionMessageDocumentFromSource(source, provider, selector) : null
+        if (!document && source) {
+          this.historySources.delete(cacheKey)
+          source = await this.resolveHistorySource(provider, sessionId)
+          if (source) this.rememberHistorySource(cacheKey, source)
+          document = source ? await readSessionMessageDocumentFromSource(source, provider, selector) : null
+        }
+      }
+      if (!document && provider === 'antigravity') {
+        const databasePath = await this.antigravity.historyDatabase(sessionId)
+        document = databasePath
+          ? await readAntigravityDatabaseMessageDocument(databasePath, selector)
+          : null
+      }
+      if (!document) return null
+      this.messageDocuments.set(`${cachePrefix}${document.messageId}`, document)
+      while (this.messageDocuments.size > MESSAGE_DOCUMENT_CACHE_LIMIT) {
+        this.messageDocuments.delete(this.messageDocuments.keys().next().value!)
+      }
+    }
+    if (cursor > document.content.length) return null
+    let end = Math.min(document.content.length, cursor + MESSAGE_DOCUMENT_CHUNK_UNITS)
+    if (end < document.content.length
+      && end > cursor
+      && isHighSurrogate(document.content.charCodeAt(end - 1))
+      && isLowSurrogate(document.content.charCodeAt(end))) {
+      end -= 1
+    }
+    const nextCursor = end < document.content.length ? end : null
+    return {
+      messageId: document.messageId,
+      role: document.role,
+      timestamp: document.timestamp,
+      fingerprint: document.fingerprint,
+      cursor,
+      content: document.content.slice(cursor, end),
+      nextCursor,
+      complete: nextCursor == null,
+    }
+  }
+
+  private rememberHistorySource(cacheKey: string, source: SessionHistorySource): void {
+    this.historySources.set(cacheKey, source)
+    while (this.historySources.size > 128) this.historySources.delete(this.historySources.keys().next().value!)
+  }
+
+  private async resolveHistorySource(
+    provider: RemoteHistoryProvider,
+    sessionId: string,
+  ): Promise<SessionHistorySource | null> {
+    if (provider === 'codex') return this.codex.historySource(sessionId)
+    const filePath = provider === 'claude'
+      ? await this.claude.historyFile(sessionId)
+      : await this.antigravity.historyFile(sessionId)
+    return filePath ? { segments: [{ filePath, maxBytes: null }] } : null
+  }
+}
+
+function isHighSurrogate(value: number): boolean {
+  return value >= 0xd800 && value <= 0xdbff
+}
+
+function isLowSurrogate(value: number): boolean {
+  return value >= 0xdc00 && value <= 0xdfff
 }

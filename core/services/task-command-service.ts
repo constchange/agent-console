@@ -6,7 +6,9 @@ import type {
   RemoteTaskAdapter,
   RemoteTaskHistoryToggleParams,
   RemoteTaskInterruptParams,
+  RemoteTaskKeyParams,
   RemoteTaskMessageParams,
+  RemoteTerminalKey,
   RemoteWriteEnvelope,
 } from '../../shared/remote-protocol'
 import { REMOTE_MAX_MESSAGE_BYTES } from '../../shared/remote-validation'
@@ -17,6 +19,7 @@ const MAX_CLOCK_SKEW_MS = 30_000
 
 export interface TaskActionAdapter {
   message(input: { task: PersistedTask; message: string }): Promise<{ ok: boolean }>
+  key(input: { task: PersistedTask; key: RemoteTerminalKey }): Promise<{ ok: boolean }>
   interrupt(input: { task: PersistedTask }): Promise<{ ok: boolean }>
   toggleHistory(input: { task: PersistedTask }): Promise<{ ok: boolean }>
   decideApproval(input: {
@@ -24,6 +27,13 @@ export interface TaskActionAdapter {
     approvalId: string
     decision: 'approve' | 'reject'
   }): Promise<{ ok: boolean }>
+}
+
+function validTerminalKey(value: string): value is RemoteTerminalKey {
+  return value === 'tab'
+    || value === 'enter'
+    || value === 'escape'
+    || /^ctrl:[a-z@\[\\\]\^_?]$/.test(value)
 }
 
 export type TaskActionAdapters = Partial<Record<RemoteTaskAdapter, TaskActionAdapter>>
@@ -103,6 +113,27 @@ export class TaskCommandService {
         active: true,
         summary: 'Agent received a remote message.',
         eventType: 'task.message_received',
+        allowTaskVersionDrift: true,
+      },
+    ))
+  }
+
+  key(input: RemoteTaskKeyParams, effectGuard: () => void = () => undefined): Promise<RemoteActionResult> {
+    validateEnvelope(input)
+    if (!validTerminalKey(input.key)) {
+      throw new CoreRpcException(CORE_RPC_ERROR.INVALID_PARAMS, 'terminal key is invalid.')
+    }
+    return this.enqueue(input.taskId, () => this.execute(
+      'task.key',
+      input,
+      { key: input.key },
+      effectGuard,
+      (adapter, task) => adapter.key({ task, key: input.key }),
+      {
+        successAction: 'key_sent',
+        successMessage: 'The key was sent to the verified Agent terminal.',
+        failureAction: 'key_rejected',
+        failureMessage: 'The Agent terminal did not accept the key.',
         allowTaskVersionDrift: true,
       },
     ))

@@ -52,7 +52,11 @@ function agent(overrides: Partial<RuntimeAgent> = {}): RuntimeAgent {
   }
 }
 
-function fixture(options: { duplicateProbeWindow?: boolean; command?: 'agy' | 'gemini' } = {}) {
+function fixture(options: {
+  duplicateProbeWindow?: boolean
+  command?: 'agy' | 'gemini'
+  replaceAfterType?: boolean
+} = {}) {
   let startTime = '4242'
   let title = 'Gemini CLI — project'
   const processCommand = options.command ?? 'agy'
@@ -61,6 +65,7 @@ function fixture(options: { duplicateProbeWindow?: boolean; command?: 'agy' | 'g
   const runner: DirectTerminalCommandRunner = {
     exec: vi.fn(async (file, args) => {
       commands.push({ file, args: [...args] })
+      if (file === 'xdotool' && args.includes('type') && options.replaceAfterType) startTime = '4243'
       if (file !== 'wmctrl') return { stdout: '' }
       const first = `0xabc  0 office ${title}`
       return {
@@ -114,13 +119,19 @@ describe('DirectTerminalControlAdapter', () => {
       ok: true,
       action: 'message-delivered',
     })
-    expect(context.commands.filter((command) => command.file === 'xdotool')).toEqual([{
-      file: 'xdotool',
-      args: [
-        'windowactivate', '--sync', '0xabc',
-        'type', '--window', '0xabc', '--clearmodifiers', '--delay', '0', '--', '继续检查。\n',
-      ],
-    }])
+    expect(context.commands.filter((command) => command.file === 'xdotool')).toEqual([
+      {
+        file: 'xdotool',
+        args: [
+          'windowactivate', '--sync', '0xabc',
+          'type', '--window', '0xabc', '--clearmodifiers', '--delay', '0', '--', '继续检查。',
+        ],
+      },
+      {
+        file: 'xdotool',
+        args: ['key', '--window', '0xabc', '--clearmodifiers', 'Return'],
+      },
+    ])
   })
 
   it('reuses a still-present binding for polling but re-probes before an effect', async () => {
@@ -149,6 +160,28 @@ describe('DirectTerminalControlAdapter', () => {
     expect(context.commands.find((command) => command.file === 'xdotool')?.args).toEqual([
       'windowactivate', '--sync', '0xabc',
       'key', '--window', '0xabc', '--clearmodifiers', 'ctrl+t',
+    ])
+  })
+
+  it('sends allowlisted mobile keyboard keys only to the re-verified direct window', async () => {
+    const context = fixture()
+    const runtimeAgent = agent()
+    const identity = await context.adapter.inspect(runtimeAgent)
+    await expect(context.adapter.sendKey(runtimeAgent, identity, 'tab')).resolves.toMatchObject({ ok: true })
+    await expect(context.adapter.sendKey(runtimeAgent, identity, 'enter')).resolves.toMatchObject({ ok: true })
+    await expect(context.adapter.sendKey(runtimeAgent, identity, 'ctrl:r')).resolves.toMatchObject({ ok: true })
+    const keyCommands = context.commands.filter((command) => command.file === 'xdotool')
+    expect(keyCommands[0].args).toEqual([
+      'windowactivate', '--sync', '0xabc',
+      'key', '--window', '0xabc', '--clearmodifiers', 'Tab',
+    ])
+    expect(keyCommands[1].args).toEqual([
+      'windowactivate', '--sync', '0xabc',
+      'key', '--window', '0xabc', '--clearmodifiers', 'Return',
+    ])
+    expect(keyCommands[2].args).toEqual([
+      'windowactivate', '--sync', '0xabc',
+      'key', '--window', '0xabc', '--clearmodifiers', 'ctrl+r',
     ])
   })
 
@@ -181,6 +214,19 @@ describe('DirectTerminalControlAdapter', () => {
     replaced.replaceProcess()
     await expect(replaced.adapter.sendMessage(agent(), identity, 'continue')).rejects.toThrow('process changed')
     expect(replaced.commands.some((command) => command.file === 'xdotool')).toBe(false)
+  })
+
+  it('does not send Return if the direct CLI changes after text entry', async () => {
+    const context = fixture({ replaceAfterType: true })
+    const runtimeAgent = agent()
+    const identity = await context.adapter.inspect(runtimeAgent)
+    await expect(context.adapter.sendMessage(runtimeAgent, identity, 'continue')).rejects.toThrow(
+      'between text input and submission',
+    )
+    const xdotool = context.commands.filter((command) => command.file === 'xdotool')
+    expect(xdotool).toHaveLength(1)
+    expect(xdotool[0].args).toContain('type')
+    expect(xdotool[0].args).not.toContain('Return')
   })
 
   it('exposes only a bounded status/transcript summary when tmux scrollback is unavailable', async () => {

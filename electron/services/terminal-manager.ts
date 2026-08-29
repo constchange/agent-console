@@ -362,16 +362,12 @@ export class TerminalManager {
       pid: item.pid,
       statusOverride: null,
     }
-    const title = `Agent Console · Discover · ${terminalWindowIdentity(transientAgent.id)}`
-    await this.applyTitleToExistingTerminal(transientAgent, title)
-    if (await this.focus(transientAgent, title, bounds, 12)) {
-      return { ok: true, action: 'focused', message: 'Discovered process window focused.' }
-    }
-    return {
-      ok: false,
-      action: 'focus-unavailable',
-      message: 'The process is running, but its exact desktop window could not be focused.',
-    }
+    // A process inside tmux owns the pane PTY, not the desktop terminal's
+    // client PTY. Reuse the same exact-client path as managed Agents so an
+    // attached session focuses its original window. If tmux proves that the
+    // session is detached, `open` creates one new attachment; it never creates
+    // a mirrored client while an original client still exists.
+    return this.open(transientAgent, bounds)
   }
 
   private async exists(command: string): Promise<boolean> {

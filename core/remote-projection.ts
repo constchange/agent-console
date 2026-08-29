@@ -67,6 +67,11 @@ function providerSessionId(agent: RuntimeAgent): string {
   return /^[a-f0-9-]{16,64}$/i.test(candidate) ? candidate.toLowerCase() : ''
 }
 
+function tmuxSessionName(agent: RuntimeAgent): string {
+  const candidate = agent.tmuxSession.trim()
+  return /^[a-zA-Z0-9_.-]{1,80}$/.test(candidate) ? candidate : ''
+}
+
 function agentView(
   agent: RuntimeAgent,
   task: PersistedTask | null,
@@ -77,12 +82,15 @@ function agentView(
     projectId: agent.projectId,
     order: agent.order,
     name: cleanDisplay(agent.name, 'Agent', 100),
+    displayName: cleanDisplay(agent.terminalTitle, agent.name, 120),
     kind: remoteAgentKind(agent.kind),
+    cli: remoteAgentCli(agent),
     emoji: cleanDisplay(agent.emoji, '●', 12),
     color: /^#[a-f0-9]{6}$/i.test(agent.color) ? agent.color : '#8b98a9',
     status: remoteAgentStatus(agent, task),
     pid: detectedPid(agent),
     sessionId: providerSessionId(agent),
+    tmuxSession: tmuxSessionName(agent),
     updatedAt: agent.lastUpdated,
     createdAt: runtimeCreatedAt(agent),
     workingDirectory: cleanDisplay(agent.aiSession?.workingDirectory || agent.cwd, '', 500),
@@ -94,6 +102,14 @@ function agentView(
     task: task ? remoteTaskView(task) : null,
     capabilities: capabilities(agent, task),
   }
+}
+
+function remoteAgentCli(agent: RuntimeAgent): RemoteAgentView['cli'] {
+  if (agent.kind === 'codex' || agent.kind === 'claude') return agent.kind
+  if (agent.kind !== 'antigravity') return 'other'
+  const executable = (agent.command.trim() || agent.processName.trim())
+    .split(/\s+/, 1)[0]?.split('/').at(-1)?.toLowerCase()
+  return executable === 'gemini' ? 'gemini' : 'antigravity'
 }
 
 function remoteAgentKind(kind: RuntimeAgent['kind']): RemoteAgentKind {

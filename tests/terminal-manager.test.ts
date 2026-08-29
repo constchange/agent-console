@@ -469,6 +469,123 @@ describe('terminal window identity and focus', () => {
     ])
   })
 
+  it('focuses the original tmux client for a discovered pane instead of writing the identity to the pane PTY', async () => {
+    const item: DiscoveredItem = {
+      id: 'process-3301',
+      name: 'Discovered Codex',
+      suggestedName: 'Discovered Codex',
+      emoji: 'C',
+      color: '#55a6ff',
+      kind: 'codex',
+      pid: 3301,
+      ppid: 3000,
+      cpu: 0.2,
+      memory: 0.4,
+      runtimeSeconds: 90,
+      command: 'codex',
+      args: 'codex',
+      cwd: '/workspace/project',
+      tmuxSession: 'codex-discovered',
+      terminalTitle: 'Discovered Codex',
+      lastOutput: '',
+      status: 'running',
+      keywords: ['project'],
+    }
+    const windows: DesktopWindowRecord[] = [{ id: '0x3301', pid: 9001, title: 'Terminal' }]
+    const activated: string[] = []
+    const writes: string[] = []
+    const spawnDetached = vi.fn()
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'wmctrl' || args[0] === 'tmux') return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' }
+          throw new Error('unavailable')
+        }
+        if (executable === 'tmux' && args[0] === 'list-clients') {
+          return { stdout: '1787000000\t7711\t/dev/pts/70\n', stderr: '' }
+        }
+        if (executable === 'wmctrl' && args[0] === '-lp') return { stdout: wmctrlOutput(windows), stderr: '' }
+        if (executable === 'wmctrl' && args[0] === '-i' && args[1] === '-a') {
+          activated.push(args[2])
+          return { stdout: '', stderr: '' }
+        }
+        if (executable === 'wmctrl') return { stdout: '', stderr: '' }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => true,
+      readlink: async () => { throw new Error('The pane process PTY must not be used') },
+      writeFile: async (target, data) => {
+        expect(target).toBe('/dev/pts/70')
+        writes.push(target)
+        const title = data.match(/^\u001b]0;(.*)\u0007$/)?.[1]
+        if (title) windows[0].title = title
+      },
+      spawnDetached,
+      delay: async () => undefined,
+    })
+
+    await expect(manager.focusDiscovered(item, { x: 384, y: 210, width: 1152, height: 630 }))
+      .resolves.toMatchObject({ ok: true, action: 'focused' })
+    expect(writes.length).toBeGreaterThanOrEqual(2)
+    expect(activated).toEqual(['0x3301'])
+    expect(spawnDetached).not.toHaveBeenCalled()
+  })
+
+  it('opens exactly one attachment when a discovered tmux process has no desktop client window', async () => {
+    const item: DiscoveredItem = {
+      id: 'process-4401',
+      name: 'Detached Codex',
+      suggestedName: 'Detached Codex',
+      emoji: 'C',
+      color: '#55a6ff',
+      kind: 'codex',
+      pid: 4401,
+      ppid: 4000,
+      cpu: 0.2,
+      memory: 0.4,
+      runtimeSeconds: 90,
+      command: 'codex',
+      args: 'codex',
+      cwd: '/workspace/project',
+      tmuxSession: 'codex-detached-discovery',
+      terminalTitle: 'Detached Codex',
+      lastOutput: '',
+      status: 'running',
+      keywords: ['project'],
+    }
+    const windows: DesktopWindowRecord[] = []
+    const spawned: Array<{ executable: string; args: string[] }> = []
+    const manager = new TerminalManager(settings, {
+      execFile: async (executable, args) => {
+        if (executable === 'which') {
+          if (args[0] === 'wmctrl' || args[0] === 'tmux' || args[0] === 'gnome-terminal') {
+            return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' }
+          }
+          throw new Error('unavailable')
+        }
+        if (executable === 'tmux' && args[0] === 'list-clients') throw new Error('no clients')
+        if (executable === 'tmux' && args[0] === 'display-message') return { stdout: '0\n', stderr: '' }
+        if (executable === 'wmctrl' && args[0] === '-lp') return { stdout: wmctrlOutput(windows), stderr: '' }
+        if (executable === 'wmctrl') return { stdout: '', stderr: '' }
+        throw new Error(`Unexpected command: ${executable} ${args.join(' ')}`)
+      },
+      processAlive: () => true,
+      readlink: async () => { throw new Error('No desktop client PTY exists yet') },
+      spawnDetached: (executable, args) => {
+        spawned.push({ executable, args })
+        const titleIndex = args.indexOf('--title')
+        if (titleIndex >= 0) windows.push({ id: '0x4401', pid: 9001, title: args[titleIndex + 1] })
+      },
+      delay: async () => undefined,
+    })
+
+    await expect(manager.focusDiscovered(item, { x: 384, y: 210, width: 1152, height: 630 }))
+      .resolves.toMatchObject({ ok: true, action: 'opened' })
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0].executable).toBe('gnome-terminal')
+    expect(spawned[0].args.join(' ')).toContain("tmux attach-session -t '=codex-detached-discovery:'")
+  })
+
   it('makes the deb package install the focus helper instead of asking the user to do it', () => {
     const packageJson = JSON.parse(readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
       build?: { deb?: { depends?: string[] } }

@@ -69,8 +69,8 @@ VPS 专用隧道账号 = agent-console-tunnel
 
 ```bash
 mkdir -p /home/zlj/agent-console-backups
-cp -a /home/zlj/.config/agent-console/mission-control-state.json /home/zlj/agent-console-backups/mission-control-state-before-0.6.13.json
-cp -a /home/zlj/.config/agent-console/mission-control-state.json.bak /home/zlj/agent-console-backups/mission-control-state-before-0.6.13.json.bak
+cp -a /home/zlj/.config/agent-console/mission-control-state.json /home/zlj/agent-console-backups/mission-control-state-before-0.6.27.json
+cp -a /home/zlj/.config/agent-console/mission-control-state.json.bak /home/zlj/agent-console-backups/mission-control-state-before-0.6.27.json.bak
 ```
 
 如果第二条 `cp` 提示某个文件不存在，可以忽略。不要删除 `/home/zlj/.config/agent-console`。
@@ -80,7 +80,7 @@ cp -a /home/zlj/.config/agent-console/mission-control-state.json.bak /home/zlj/a
 在 Mint 终端执行：
 
 ```bash
-sudo apt install /home/zlj/workspace/projects/agent-console/release/Agent-Console-0.6.13-x86_64.deb
+sudo apt install /home/zlj/workspace/projects/agent-console/release/Agent-Console-0.6.27-x86_64.deb
 ```
 
 输入 Mint 登录密码时，终端不会显示星号，这是正常现象。安装完成后执行：
@@ -93,7 +93,7 @@ agent-console-remote help
 
 正确结果：
 
-- 版本显示 `0.6.13`；
+- 版本显示 `0.6.27`；
 - `agent-console-remote help` 显示 `validate / install / render / doctor / uninstall`；
 - 从开始菜单打开 Agent Console 后，原有大类、Project、Agent 仍然存在；
 - “设置”中出现“手机遥控”。
@@ -540,7 +540,7 @@ curl --fail --show-error "https://$REMOTE_DOMAIN/healthz"
 
 将下面文件传到手机：
 
-[Agent-Console-Mobile-0.2.0-Android.apk](../release/mobile/Agent-Console-Mobile-0.2.0-Android.apk)
+[Agent-Console-Mobile-0.3.25-Android.apk](../release/mobile/Agent-Console-Mobile-0.3.25-Android.apk)
 
 手机打开 APK。如果 Android 阻止安装：
 
@@ -556,7 +556,7 @@ curl --fail --show-error "https://$REMOTE_DOMAIN/healthz"
 1. 电脑端进入 **设置 → 手机遥控**；
 2. 点击 **添加手机**，电脑显示一个有效期五分钟的二维码；
 3. 手机打开 Agent Console，点击 **扫描电脑端二维码**；首次使用时允许相机权限；
-4. Android 0.2.0 的识别模型已打包在 APK 内，不需要手机安装或下载 Google Play services 扫码组件，Pixel 与华为/鸿蒙安卓兼容手机均可使用；
+4. Android 0.3.9 的识别模型已打包在 APK 内，不需要手机安装或下载 Google Play services 扫码组件，Pixel 与华为/鸿蒙安卓兼容手机均可使用；
 5. 如果设备相机仍不可用，在电脑二维码旁点击 **复制一次性配对内容**，把整段内容安全地传到自己的手机，在“或粘贴配对内容”输入框中粘贴并点击 **读取配对码**。不要手工抄写；这段内容包含一次性配对密钥，会与二维码同时在约五分钟后失效；
 6. 手机输入第 11 节创建的同一个邮箱和密码；
 7. 手机和电脑都会显示六位安全码；
@@ -566,25 +566,54 @@ curl --fail --show-error "https://$REMOTE_DOMAIN/healthz"
 
 二维码超时就重新点击“添加手机”，不要重复使用旧二维码。
 
-### 12.3 给 Agent 授权
+### 12.3 检查或手动限制 Agent 权限
 
-新手机默认看不到任何 Agent，这是安全设计。电脑端“Agent 权限”中，对需要在手机使用的 Agent 勾选：
+新手机完成激活后，默认会看到当前全部受管 Agent，并取得全部功能权限。以后只要 Agent 通过电脑新建、手机新建、发现进程后加入或配置导入进入 Agent Console 的管理范围，也会自动同步给每台已激活手机，不需要逐个勾选。仅被发现但尚未加入 Project 的候选进程不会同步。
+
+如果需要屏蔽某个 Agent 或部分功能，再到电脑端“Agent 权限”中手动取消：
 
 ```text
-状态：必须
-事件：必须
-消息：需要从手机输入命令时勾选
-Interrupt：需要从手机发送 Ctrl+C 时勾选
-Approve：只有需要处理结构化审批时才勾选
+状态/事件：关闭后手机不再看到该 Agent 的卡片、详情和历史
+消息：关闭后不能从手机输入命令、发送辅助键或恢复会话
+Interrupt：关闭后不能从手机发送 Ctrl+C
+Approve：关闭后不能从手机处理结构化审批
 ```
 
-权限同步完成后，下拉刷新或重新打开手机 App。
+手动取消会留下明确的持久记录；后台扫描、Core 重启和以后新增 Agent 都不会把它自动重新打开。修改后下拉刷新或重新打开手机 App 即可看到结果。
 
 ## 13. 验证实际 CLI 画面和输入
 
 “单窗格 tmux”仍是完整实时文字画面与输入的推荐方式。Codex、Claude、Gemini（`gemini`）或 Antigravity（`agy`）没有运行在 tmux 中时，只要 Mint 使用 X11，Core 能唯一验证原进程、PTY 和桌面终端窗口，也可以从手机发送单行输入或 Ctrl+C。非 tmux 模式不能安全读取终端模拟器的回滚文字，因此手机显示的是实时状态和 provider 会话摘要，不会伪装成完整窗口画面。普通终端、Wayland 窗口或无法唯一识别的目标仍保持只读。
 
-### 13.1 建议的 CLI 启动方式
+### 13.1 直接从手机新建 Agent（推荐）
+
+Android 0.3.25 有两个等价入口：
+
+1. 在工作区首页右上角点击明确标注的 **＋ 新建**；或者点击左上角 **☰**，再点击目录顶部的 **＋ 在 tmux 中新建 Agent**；
+2. 选择已有 Project，并选择 Codex、Claude、Gemini 或 Antigravity；
+3. 填写 Agent 名称；运行文件夹、目标、备注可按需填写；
+4. 如果要接回旧会话，在“恢复会话 UUID（可选）”中粘贴 Codex UUID、Claude session ID 或 Antigravity conversation ID；留空就是新会话。Gemini CLI 不使用 Antigravity conversation ID，因此选择 Gemini 时必须留空；
+5. tmux 名默认由 Core 自动分配且不会与已有 Session 重名；如需固定名称，再勾选手动输入；
+6. 点击 **创建并启动**。Core 会先在所选厂商的本地历史中验证 UUID，并确认它没有被另一个现存 Agent 占用；验证成功后才会建立独立 tmux Session、执行固定恢复命令并刷新手机列表。找不到、厂商不符或已被占用时不会创建任何 tmux。
+
+Desktop/Core 0.6.17 及以上版本会让所选 AI CLI 通过 `exec` 直接成为 tmux pane 根进程，因此手机可在首次扫描后建立实时终端绑定。0.6.14～0.6.16 已创建的旧式 shell 包装会话也会在唯一 provider 子进程、PTY、Session 和前台进程组全部吻合时继续使用，不会因为升级被杀死或重建。
+
+在手机 Agent 介绍卡的基础信息中，Android 0.3.4 及以上版本会在 PID 与运行文件夹之间显示“tmux 名称”。此名称只能由拥有该 Agent 查看权限的已配对设备读取；手机的控制接口仍只接受 Agent ID，不能用名称指定其他 tmux Session。Android 0.3.22 的最近使用首页最多显示20个 Agent，不按大类或 Project 分段，按设备最近使用顺序排列，并以 CLI 最新活动时间补齐从未点选的项目；卡片每行两张，只显示 provider 图标、Agent 名称、tmux 名称与当前状态，颜色规则保持不变，点击后才进入完整介绍页。Android 0.3.21 在 Pixel 与华为/鸿蒙上把系统返回、系统边缘手势和 App 左侧右滑统一为“历史/实时终端 → Agent 完整介绍页 → 最近常用首页”；在最近首页再次返回会打开工作站目录，目录内返回会回到最近首页。Agent 介绍页和最近首页都只能通过左上角 `☰` 主动打开目录（最近首页的返回是额外快捷入口），Project、大类和全部 Agent 结果页仍按原层级返回目录。终端单行输入框与发送按钮之间继续保留 `≡`：tmux Agent 可打开全屏多行编辑器，使用原生复制、粘贴和回车换行；Android 0.3.17 将持续可见的滚动位置条改为 App 自行绘制，修复 API 37 点击 `≡` 后因系统滚动条框架空指针造成的闪退。页面不再放置右上角叉，底部“清空页面”和“提交”会在输入法出现时一起抬升到键盘上方。关闭会丢弃草稿，失败则保留以便重试。非 tmux 的直接 X11 终端继续只允许单行，防止换行被错误执行为多条命令。Android 0.3.8 的历史页可以选择“最新→更早”或“最早→更新”，两者都能只显示用户命令；Android 0.3.12 可进一步搜索用户输入与 CLI 回复，并以黄色背景标出命中关键词。Android 0.3.11 起 CLI 输入辅助行从左到右为 `Tab`、`Enter`、锁定 Ctrl、`/status`、`/fork`、`Esc`，Esc 位于最右侧以减少误触。
+
+Android 0.3.18 首次进入真实工作站时会请求通知权限，请选择“允许”。开启后，每当有权查看的 Agent 得出新结果，手机会播放当前系统通知铃声。Android 0.3.19 不再使用占据屏幕上方的系统横幅，而是在 Agent Console 前台的左上角滑入约 4 秒的 Steam 成就式小卡片，显示 provider、Agent 名称和“已回复”。Android 0.3.23 修复了动画期间切到后台后提示队列可能永久卡住的问题，并允许点击左上角卡片或通知栏中的单次回复记录，直接打开对应 Agent 当前可用的实时终端；若该任务已经离线或没有终端权限，才回到 Agent 介绍页。卡片不会获取键盘焦点，卡片外区域也不拦截当前 App 的触摸。
+
+Android 0.3.20 配合 Desktop/Core 0.6.24 增加完整消息排版。Agent 完成后，实时终端顶部出现 **查看最新回复**；历史页每条消息右上角出现 **排版**。两者都会从电脑上经过验证的 provider 会话记录读取该条完整正文，以全屏 Markdown + LaTeX 模式打开。整页可上下滚动，过宽公式、表格和代码块可左右滑动；关闭后再次打开同一条会保留已排版缓存和阅读位置，改看另一条时才删除旧缓存。正在看的旧内容不会被随后完成的新回复自动替换。该功能不在 CLI 输出过程中实时编译，也不访问外部公式网站。
+
+如果还希望在 Agent Console 退到后台、正在使用其他 App 时显示这个左上角小卡片，请点击顶部铃铛 →“开启后台左上角成就框”→ 在 Android 特殊权限页面允许 Agent Console“显示在其他应用上层”。这个权限是可选项：不授权或以后关闭，只会取消跨 App 的小卡片，后台铃声、振动和通知栏记录仍有效。后台监听期间通知栏还会保留一条无声的“Agent Console 回复监听”，这是 Android 保持后台连接的必要提示，不是故障。Pixel 通常只需允许通知并按需开启上述悬浮权限；华为/鸿蒙还要在手机管家中允许 Agent Console 自启动，并把电池优化设为“不允许优化/不受限制”，否则系统可能在锁屏后停止监听。刚升级后的第一份状态只建立静默基线，不会把以前已经完成的 Agent 一起补报。
+
+Android 0.3.13 的完整 Agent 介绍卡还提供两项管理操作：
+
+1. **修改 Agent 名称与显示名称**：前者是目录与卡片中的名称，后者对应电脑端“终端标题”；不会改 tmux 名称。
+2. **从 Agent Console 删除**：确认后只删除 Agent Console 的管理记录，不结束现有 tmux 或 CLI，也不删除 provider 会话历史；如需重新管理，可在电脑端再次发现并加入。
+
+这两项需要 Desktop/Core 0.6.23。手机网络断开后重试不会重复写入；接口也不能借机改变 tmux Session、启动命令、运行目录或目标进程。若电脑端手动关闭该 Agent 的“状态/查看”权限，手机看不到卡片，也不能执行管理操作。
+
+### 13.2 手动启动后由电脑发现
 
 在 Mint 终端示例：
 
@@ -603,7 +632,7 @@ codex
 
 在 Agent Console 电脑端使用“发现进程”加入这个 CLI，并确认它被正确绑定到该 tmux session。一个 session 只保留一个 pane。
 
-### 13.2 手机验收
+### 13.3 手机验收
 
 1. 手机先连接 Wi-Fi；
 2. 打开 App，检查左侧菜单中的“大类 → Project → Agent”是否与电脑一致；
@@ -617,11 +646,18 @@ codex
    ```
 
 7. 点击发送，确认电脑 tmux 收到内容且手机能看到回复；
-8. 最后关闭手机 Wi-Fi，使用移动数据重复打开一次 Agent。
+8. 依次点击 `Esc`、点亮并再次释放 `Ctrl`，再测试 `/status`；确认快捷键状态和电脑 CLI 一致；
+9. 打开“历史”，分别验证“最新 → 更早”“最早 → 更新”，再分别勾选“只显示用户输入的命令”；
+10. 在历史中分别点击一条用户消息和一条 Agent 消息右上角的“排版”，确认完整 Markdown、行内/行间公式、上下滚动和宽内容左右滑动正常；
+11. 等 Agent 完成后回到实时终端，点击顶部“查看最新回复”，确认显示的是最后一条完整回复而不是介绍卡中的末尾 50 字；
+12. 关闭后重新打开同一条，确认阅读位置仍保留；再切换另一条，确认打开的是新内容；
+13. 在介绍卡修改 Agent 名称和显示名称，确认电脑端同步更新、tmux 名称保持不变；
+14. 用一个可重新发现的测试 Agent 验证“从 Agent Console 删除”，确认卡片消失但 tmux 与 CLI 仍在运行；
+15. 最后关闭手机 Wi-Fi，使用移动数据重复打开一次 Agent。
 
 移动数据也能连接，才证明公网域名、HTTPS、VPS 和 autossh 整条路径都正常。
 
-### 13.3 验证窗口重新连接和 AI 会话恢复
+### 13.4 验证窗口重新连接和 AI 会话恢复
 
 先让需要保护的 Codex、Claude 或 Antigravity Agent 正常显示在电脑与手机卡片中至少一次。Core 会在周期扫描和每次点击/载入 Agent 窗口的前后识别真实 CLI 会话，并保存经过验证的 Codex UUID、Claude session ID 或 Antigravity conversation ID。尚停留在历史选择器、未选定具体会话的窗口不会被猜测绑定。
 
@@ -678,7 +714,7 @@ journalctl --user -u agent-console-core.service -u agent-console-gateway.service
 - `agent-console-tunnel.service` 失败：VPS SSH、专用用户或 authorized key 有问题；
 - `public-health` 返回 502：VPS 能处理 HTTPS，但到 Mint 的隧道断开。
 
-如果 Gateway 或 Tunnel 日志出现 `status=226/NAMESPACE`、`/opt/Agentx20Console`，或出现 `SUID sandbox helper` / `status=5/TRAP`，说明仍在使用旧服务模板。安装 0.6.13 deb 后重新执行：
+如果 Gateway 或 Tunnel 日志出现 `status=226/NAMESPACE`、`/opt/Agentx20Console`，或出现 `SUID sandbox helper` / `status=5/TRAP`，说明仍在使用旧服务模板。安装最新的 0.6.27 deb 后重新执行：
 
 ```bash
 agent-console-remote install --env-file /home/zlj/.config/agent-console/remote/remote.env --app-executable '/opt/Agent Console/agent-console' --enable
@@ -707,13 +743,15 @@ sudo journalctl -u nginx -n 100 --no-pager
 依次确认：
 
 1. 该 Agent 的“状态/事件”权限已勾选；
-2. CLI 是 Codex、Claude 或 Antigravity；
+2. CLI 是 Codex、Claude、Gemini 或 Antigravity；
 3. 完整实时文字模式：CLI 正在 tmux 中运行，tmux 只有一个 pane，且 AI CLI 是 pane 的真实前台进程；
 4. 非 tmux 输入模式：Mint 登录会话是 X11，`wmctrl` 与 `xdotool` 均已安装，CLI 仍在原交互终端窗口中运行；最好每个 CLI 单独一个窗口，若使用多标签页则该 CLI 必须是窗口当前选中的标签，Core 不会猜测后台标签；
 5. Agent Console 发现并绑定的是这个 CLI 的真实 PID，而不是普通 shell 或桌面应用子进程；
 6. 需要输入时“消息”权限也已勾选，需要 Ctrl+C 时“Interrupt”也已勾选；
 7. 非 tmux 页面显示“已验证直接终端”及状态/会话摘要是正常现象；它不会显示无法安全取得的终端回滚文字。
-8. 实时终端顶部和 Agent 卡片提供“历史”：它打开独立只读页面，从 Mint 上经过验证的 Codex、Claude 或 Antigravity 会话记录按片段向前加载；不会向 CLI 发送 Ctrl+T，不会暂停当前任务，也不会一次读取巨大文件。历史只需要该 Agent 的“状态/查看”权限；点击“加载更早记录”才会继续读取下一个最多 512 KiB 的片段。
+8. 实时终端顶部和 Agent 卡片提供“历史”：它打开独立只读页面，可从最新向更早或从最开始向更新的方向读取 Mint 上经过验证的 Codex、Claude 或 Antigravity 会话，也可只显示用户命令；不会向 CLI 发送 Ctrl+T，不会暂停当前任务。每个 Core 请求仍最多扫描 512 KiB；Android 0.3.10 每次点击会按低于 VPS 限速的节奏连续跨过最多 32 个纯工具/内部片段（合计最多 16 MiB），不会一次读取巨大文件。正向读到文件末尾后会保存精确字节位置，稍后可用“检查新增记录”只读取 CLI 新追加的内容。历史只需要该 Agent 的“状态/查看”权限。
+9. 如果手机提示发送成功，但正文仍停在 CLI 输入框、必须再发“继续”才开始，或某个 tmux CLI 完全收不到输入，请确认 Mint 已安装 0.6.16 或更高版本。新版会在发送前退出吞掉输入的 tmux copy/view mode，并把正文与 Enter 分批、有序送达；Android APK 不需要因此重装。
+10. 如果手机新建 Agent 后只能看到卡片、点击恢复又等待几十秒，请确认 Mint 至少安装 0.6.17 且手机至少为 Android 0.3.3。旧版可能让外层 bash 占有前台进程身份，并连续扫描 16 次；新版会直接启动 provider、兼容唯一可信的旧包装会话，并对恢复请求使用持久幂等 ID。
 
 ## 15. 日常使用
 
@@ -723,8 +761,8 @@ sudo journalctl -u nginx -n 100 --no-pager
 - autossh 断线后自动重连；
 - Certbot 自动续期证书；
 - 手机保留加密会话；
-- 新增 Agent 后，需要在电脑端单独给手机授权；
-- 手机端“恢复原会话并打开终端”使用该 Agent 的“消息”权限；PID 和会话 ID 作为只读卡片字段，仅发给拥有该 Agent“查看”权限的已配对手机，不写入 Supabase 或远程任务账本；
+- 新增或导入 Agent 后会自动同步给全部已激活手机；只有需要屏蔽 Agent 或功能时，才在电脑端手动取消对应权限；
+- 手机端“恢复原会话并打开终端”使用该 Agent 的“消息”权限；tmux 名称、PID 和 provider 会话 ID 作为只读卡片字段，仅发给拥有该 Agent“查看”权限的已配对手机，不写入 Supabase 或远程任务账本；
 - 手机丢失时，在电脑端立即撤销该手机。
 
 建议长期使用的 AI CLI 都从 tmux 启动；非 tmux 直接输入适合已经在 X11 原始终端中运行、暂时不方便迁移的会话。
@@ -753,7 +791,7 @@ agent-console-remote uninstall
 
 全部打勾才算完成：
 
-- [ ] Mint 的 Agent Console 版本是 `0.6.13`；
+- [ ] Mint 的 Agent Console 版本是 `0.6.27`，手机端版本是 `0.3.25`；
 - [ ] 原有大类、Project 和 Agent 完整保留；
 - [ ] 域名 A 记录指向 VPS；
 - [ ] `https://远程域名/healthz` 没有证书警告；
@@ -765,7 +803,9 @@ agent-console-remote uninstall
 - [ ] Core、Gateway、Tunnel 三个服务均为 active；
 - [ ] `agent-console-remote doctor --network` 全部 PASS；
 - [ ] 手机与电脑显示相同六位安全码后完成配对；
-- [ ] 手机只显示明确授权的 Agent；
+- [ ] 手机默认显示全部受管 Agent；手动关闭权限后对应内容或操作确实不可用，且刷新后不会自动恢复；
+- [ ] 完成任务的终端出现“查看最新回复”，历史每条消息出现“排版”，且能打开完整 Markdown + LaTeX 文档；
+- [ ] 手机可修改 Agent 名称和显示名称，且不能借此重命名 tmux；仅移除管理记录时 tmux、CLI 与 provider 历史均保留；
 - [ ] Wi-Fi 和移动数据下都能查看卡片；
 - [ ] 单窗格 tmux 中的 AI CLI 能显示实时文字并接收测试输入；或已验证非 tmux X11 CLI 能显示状态摘要并接收测试输入。
 

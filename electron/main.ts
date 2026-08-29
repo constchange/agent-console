@@ -25,6 +25,7 @@ import {
   GATEWAY_CORE_METHODS,
   type CoreBootstrapResult,
   type CoreConfigResult,
+  type CoreCreatedAgent,
   type CorePreparedAgent,
   type CorePreparedProject,
   type CoreHandlerMethod,
@@ -36,6 +37,7 @@ import type {
   ConsoleState,
   CoreConnectionState,
   CoreHealth,
+  CreateAgentInput,
   RuntimeSnapshot,
 } from '../shared/types'
 import { CoreClient, readCoreProtocolMismatch } from './services/core-client'
@@ -248,6 +250,21 @@ function requestRuntimeRefresh(delayMs: number): void {
   timer.unref()
 }
 
+function queueAuthoritativeStateRefresh(): void {
+  const requestedGeneration = coreStateGeneration
+  const operation = saveQueue.then(async () => {
+    if (requestedGeneration !== coreStateGeneration || !coreClient.connected) return
+    const result = await coreClient.request<CoreConfigResult>('config.get', undefined, 10_000)
+    if (requestedGeneration !== coreStateGeneration || !coreClient.connected) return
+    coreStateRevision = result.stateRevision
+    coreStateSynchronized = true
+    terminals?.updateSettings(result.state.settings)
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('state:changed', result.state)
+  })
+  saveQueue = operation.then(() => undefined, () => undefined)
+  void operation.catch(() => undefined)
+}
+
 async function withDesktopWindowState(snapshot: RuntimeSnapshot): Promise<RuntimeSnapshot> {
   if (!terminals) return snapshot
   const openAgentIds = await terminals.listOpenAgentIds(snapshot.agents)
@@ -392,6 +409,27 @@ function registerIpc(): void {
       coreHealth = coreHealth ? { ...coreHealth, stateRevision: result.stateRevision } : coreHealth
       terminals.updateSettings(result.state.settings)
       return result.state
+    })
+    saveQueue = operation.then(() => undefined, () => undefined)
+    return operation
+  })
+  ipcMain.handle('agent:create', async (_event, input: CreateAgentInput) => {
+    if (quitPreparation) throw new Error('Agent Console is closing; no new Agent can be created.')
+    if (installingUpdate) throw new Error('Agent Console is restarting to install the update; no new Agent can be created.')
+    acceptedStateSaveSequence += 1
+    const requestedGeneration = coreStateGeneration
+    const acceptedWhileSynchronized = coreStateSynchronized
+    const operation = saveQueue.then(async () => {
+      if (!acceptedWhileSynchronized || requestedGeneration !== coreStateGeneration || !coreStateRevision) {
+        throw new Error('Console Core reconnected before this Agent could be created. The desktop must resynchronize first.')
+      }
+      const result = await coreClient.request<CoreCreatedAgent>('agent.create', {
+        expectedRevision: coreStateRevision,
+        input,
+      }, 20_000)
+      coreStateRevision = result.stateRevision
+      coreHealth = coreHealth ? { ...coreHealth, stateRevision: result.stateRevision } : coreHealth
+      return result
     })
     saveQueue = operation.then(() => undefined, () => undefined)
     return operation
@@ -571,6 +609,7 @@ async function startDesktop(): Promise<void> {
         console.error('Agent Console rejected an invalid Mobile Remote state event.')
       })
     }
+    if (event.type === 'config.changed') queueAuthoritativeStateRefresh()
   })
   const bootstrap = await connectToCore(true)
   terminals = new TerminalManager(bootstrap.state.settings)

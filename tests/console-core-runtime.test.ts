@@ -64,6 +64,7 @@ describe('ConsoleCore structured runtime wiring', () => {
       tmuxControl: {
         inspect: vi.fn(async () => { throw new Error('not configured') }),
         sendMessage: vi.fn(),
+        sendKey: vi.fn(),
         interrupt: vi.fn(),
         toggleHistory: vi.fn(),
         captureSafeOutput: vi.fn(async () => ''),
@@ -71,6 +72,7 @@ describe('ConsoleCore structured runtime wiring', () => {
       directTerminal: {
         inspect: vi.fn(async () => { throw new Error('not configured') }),
         sendMessage: vi.fn(),
+        sendKey: vi.fn(),
         interrupt: vi.fn(),
         toggleHistory: vi.fn(),
         captureSafeOutput: vi.fn(async () => ''),

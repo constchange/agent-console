@@ -17,6 +17,7 @@ async function fixture(adapterOverrides: Partial<TaskActionAdapter> = {}) {
   }).task
   const adapter: TaskActionAdapter = {
     message: vi.fn(async () => ({ ok: true })),
+    key: vi.fn(async () => ({ ok: true })),
     interrupt: vi.fn(async () => ({ ok: true })),
     toggleHistory: vi.fn(async () => ({ ok: true })),
     decideApproval: vi.fn(async () => ({ ok: true })),
@@ -92,6 +93,26 @@ describe('TaskCommandService', () => {
     expect(first).toMatchObject({ ok: true, action: 'history_toggled', duplicate: false, taskVersion: task.version })
     expect(duplicate).toMatchObject({ ok: true, action: 'history_toggled', duplicate: true, taskVersion: task.version })
     expect(adapter.toggleHistory).toHaveBeenCalledOnce()
+    expect(ledger.getTask(task.id)).toMatchObject({ status: task.status, active: true, version: task.version })
+    ledger.close()
+  })
+
+  it('delivers an allowlisted terminal key exactly once without changing task state', async () => {
+    const { ledger, task, adapter, service } = await fixture()
+    const request = { ...envelope(task.id, task.version, 'key-request-1'), key: 'ctrl:r' as const }
+    const first = await service.key(request)
+    const duplicate = await service.key(request)
+    expect(first).toMatchObject({ ok: true, action: 'key_sent', duplicate: false, taskVersion: task.version })
+    expect(duplicate).toMatchObject({ ok: true, action: 'key_sent', duplicate: true, taskVersion: task.version })
+    await expect(service.key({ ...envelope(task.id, task.version, 'tab-key-request'), key: 'tab' }))
+      .resolves.toMatchObject({ ok: true, action: 'key_sent' })
+    await expect(service.key({ ...envelope(task.id, task.version, 'enter-key-request'), key: 'enter' }))
+      .resolves.toMatchObject({ ok: true, action: 'key_sent' })
+    expect(adapter.key).toHaveBeenCalledTimes(3)
+    expect(adapter.key).toHaveBeenNthCalledWith(2, expect.objectContaining({ key: 'tab' }))
+    expect(adapter.key).toHaveBeenNthCalledWith(3, expect.objectContaining({ key: 'enter' }))
+    expect(() => service.key({ ...envelope(task.id, task.version, 'bad-key'), key: 'ctrl:enter' }))
+      .toThrow(expect.objectContaining({ code: CORE_RPC_ERROR.INVALID_PARAMS }))
     expect(ledger.getTask(task.id)).toMatchObject({ status: task.status, active: true, version: task.version })
     ledger.close()
   })

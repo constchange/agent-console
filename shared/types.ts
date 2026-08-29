@@ -35,6 +35,9 @@ export type AgentKind =
 export const AI_CLI_KINDS = ['codex', 'claude', 'antigravity'] as const
 export type AiCliKind = typeof AI_CLI_KINDS[number]
 
+export const CREATABLE_AI_CLIS = ['codex', 'claude', 'gemini', 'antigravity'] as const
+export type CreatableAiCli = typeof CREATABLE_AI_CLIS[number]
+
 export function isAiCliKind(kind: AgentKind | null | undefined): kind is AiCliKind {
   return kind === 'codex' || kind === 'claude' || kind === 'antigravity'
 }
@@ -109,6 +112,26 @@ export interface AgentConfig {
   order: number
   pid?: number | null
   statusOverride?: AgentStatus | null
+}
+
+/**
+ * The deliberately small create surface shared by desktop and Mobile Remote.
+ * Core derives the executable, process matching fields, colour, title and ID;
+ * clients cannot use Agent creation as an arbitrary command launcher.
+ */
+export interface CreateAgentInput {
+  projectId: string
+  name: string
+  cli: CreatableAiCli
+  /** Empty asks Core to allocate a unique tmux session name. */
+  tmuxSession: string
+  /** Empty selects the Mint user's home directory. */
+  cwd: string
+  goal: string
+  note: string
+  /** Optional provider-owned conversation identifier to resume immediately. */
+  recoverySessionId?: string
+  autoStart: boolean
 }
 
 export interface ConsoleSettings {
@@ -337,6 +360,7 @@ export interface CoreTaskRecord {
 export interface AgentConsoleApi {
   getBootstrap: () => Promise<BootstrapData>
   saveState: (state: ConsoleState) => Promise<ConsoleState>
+  createAgent: (input: CreateAgentInput) => Promise<import('./core-protocol').CoreCreatedAgent>
   stateBarrier: () => Promise<number>
   refresh: () => Promise<RuntimeSnapshot>
   focusDiscoveredProcess: (discoveredId: string) => Promise<ActionResult>
@@ -345,6 +369,7 @@ export interface AgentConsoleApi {
   closeAgentTerminal: (agentId: string) => Promise<ActionResult>
   restoreProject: (projectId: string) => Promise<ActionResult[]>
   onSnapshot: (callback: (snapshot: RuntimeSnapshot) => void) => () => void
+  onStateChanged: (callback: (state: ConsoleState) => void) => () => void
   getUpdateState: () => Promise<UpdateState>
   checkForUpdates: () => Promise<UpdateState>
   downloadUpdate: () => Promise<UpdateState>

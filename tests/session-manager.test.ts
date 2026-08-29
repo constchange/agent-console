@@ -59,6 +59,70 @@ function dependencies(sessionExists = false) {
 }
 
 describe('SessionManager recovery', () => {
+  it('lists exact safe tmux names and ignores malformed output', async () => {
+    const fake = dependencies(false)
+    vi.mocked(fake.value.execFile).mockResolvedValueOnce({
+      stdout: 'codex-main\nrelease.review\nbad name\n=unsafe\n',
+      stderr: '',
+    })
+
+    await expect(new SessionManager(fake.value).listTmuxSessionNames())
+      .resolves.toEqual(new Set(['codex-main', 'release.review']))
+  })
+
+  it('creates a detached fixed-command tmux without adopting another session', async () => {
+    const target = { ...agent(), command: 'codex' }
+    const fake = dependencies(false)
+    const beforeCreate = vi.fn()
+
+    await expect(new SessionManager(fake.value).createNewTmuxSession(target, { beforeCreate }))
+      .resolves.toMatchObject({ ok: true, action: 'created' })
+    expect(beforeCreate).toHaveBeenCalledTimes(1)
+    const create = fake.calls.find((call) => call.args[0] === 'new-session')
+    expect(create?.args.slice(0, 7)).toEqual([
+      'new-session', '-d', '-s', target.tmuxSession, '-c', target.cwd,
+      expect.any(String),
+    ])
+    expect(create?.args.at(-1)).toContain('codex')
+    expect(create?.args.at(-1)).toContain('exec')
+    expect(create?.args.at(-1)).not.toContain('codex;')
+    expect(create?.args.at(-1)).not.toContain("exec '/bin/bash'")
+    expect(create?.args.at(-1)).not.toContain('--unsafe-original-option')
+  })
+
+  it('creates a new managed tmux directly in an explicitly restored Codex session', async () => {
+    const target = { ...agent(), command: 'codex' }
+    const fake = dependencies(false)
+    await expect(new SessionManager(fake.value).createNewTmuxSession(target, {
+      recoveryBinding: binding(target, 'codex'),
+    })).resolves.toMatchObject({ ok: true, action: 'recovery-started' })
+    const create = fake.calls.find((call) => call.args[0] === 'new-session')
+    expect(create?.args.at(-1)).toContain('codex')
+    expect(create?.args.at(-1)).toContain('resume')
+    expect(create?.args.at(-1)).toContain('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+  })
+
+  it('restores a configured AI command with the provider as the pane root', async () => {
+    const target = { ...agent(), command: 'codex --full-auto' }
+    const fake = dependencies(false)
+
+    await expect(new SessionManager(fake.value).ensureTmuxSession(target))
+      .resolves.toMatchObject({ ok: true, action: 'created' })
+    const create = fake.calls.find((call) => call.args[0] === 'new-session')
+    expect(create?.args.at(-1)).toContain('exec codex --full-auto')
+    expect(create?.args.at(-1)).not.toContain('codex --full-auto;')
+    expect(create?.args.at(-1)).not.toContain("exec '/bin/bash'")
+  })
+
+  it('refuses a new Agent when its exact tmux name already exists', async () => {
+    const target = { ...agent(), command: 'codex' }
+    const fake = dependencies(true)
+
+    await expect(new SessionManager(fake.value).createNewTmuxSession(target))
+      .resolves.toMatchObject({ ok: false, action: 'conflict' })
+    expect(fake.calls.some((call) => call.args[0] === 'new-session')).toBe(false)
+  })
+
   it('leaves a surviving tmux session untouched so the desktop can reattach it', async () => {
     const target = agent()
     const fake = dependencies(true)

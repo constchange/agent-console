@@ -61,6 +61,54 @@ describe('localhost HTTP Gateway', () => {
     expect(transcriptResponse.status).toBe(200)
     expect(received).toMatchObject({ method: 'GET', target: '/v1/agents/agent-1/history?limit=12&before=4096' })
 
+    const newestTranscriptResponse = await fetch(
+      `http://127.0.0.1:${address.port}/v1/agents/agent-1/history?limit=12&direction=backward&filter=all`,
+      { headers: headers() },
+    )
+    expect(newestTranscriptResponse.status).toBe(200)
+    expect(received).toMatchObject({
+      method: 'GET',
+      target: '/v1/agents/agent-1/history?limit=12&direction=backward&filter=all',
+    })
+
+    const forwardUserTranscriptResponse = await fetch(
+      `http://127.0.0.1:${address.port}/v1/agents/agent-1/history?limit=20&direction=forward&filter=user&cursor=4096`,
+      { headers: headers() },
+    )
+    expect(forwardUserTranscriptResponse.status).toBe(200)
+    expect(received).toMatchObject({
+      method: 'GET',
+      target: '/v1/agents/agent-1/history?limit=20&direction=forward&filter=user&cursor=4096',
+    })
+
+    const searchedTranscriptResponse = await fetch(
+      `http://127.0.0.1:${address.port}/v1/agents/agent-1/history?limit=12&direction=backward&filter=all&query=%E7%89%A9%E7%90%86%E6%A8%A1%E5%9E%8B`,
+      { headers: headers() },
+    )
+    expect(searchedTranscriptResponse.status).toBe(200)
+    expect(received).toMatchObject({
+      method: 'GET',
+      target: '/v1/agents/agent-1/history?limit=12&direction=backward&filter=all&query=%E7%89%A9%E7%90%86%E6%A8%A1%E5%9E%8B',
+    })
+
+    const latestDocumentResponse = await fetch(
+      `http://127.0.0.1:${address.port}/v1/agents/agent-1/messages/latest?cursor=0`,
+      { headers: headers() },
+    )
+    expect(latestDocumentResponse.status).toBe(200)
+    expect(received).toMatchObject({
+      method: 'GET', target: '/v1/agents/agent-1/messages/latest?cursor=0',
+    })
+
+    const historyDocumentResponse = await fetch(
+      `http://127.0.0.1:${address.port}/v1/agents/agent-1/messages/history-4096?cursor=96000`,
+      { headers: headers() },
+    )
+    expect(historyDocumentResponse.status).toBe(200)
+    expect(received).toMatchObject({
+      method: 'GET', target: '/v1/agents/agent-1/messages/history-4096?cursor=96000',
+    })
+
     const historyBody = Buffer.from(JSON.stringify({ expectedTaskVersion: 1 }))
     const historyResponse = await fetch(`http://127.0.0.1:${address.port}/v1/tasks/task-1/history-toggle`, {
       method: 'POST',
@@ -69,6 +117,15 @@ describe('localhost HTTP Gateway', () => {
     })
     expect(historyResponse.status).toBe(200)
     expect(received).toMatchObject({ method: 'POST', target: '/v1/tasks/task-1/history-toggle' })
+
+    const keyBody = Buffer.from(JSON.stringify({ expectedTaskVersion: 1, key: 'escape' }))
+    const keyResponse = await fetch(`http://127.0.0.1:${address.port}/v1/tasks/task-1/keys`, {
+      method: 'POST',
+      headers: { ...headers(keyBody), 'content-type': 'application/json' },
+      body: keyBody,
+    })
+    expect(keyResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'POST', target: '/v1/tasks/task-1/keys' })
 
     const recoveryBody = Buffer.from('{}')
     const recoveryResponse = await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/recover`, {
@@ -79,10 +136,51 @@ describe('localhost HTTP Gateway', () => {
     expect(recoveryResponse.status).toBe(200)
     expect(received).toMatchObject({ method: 'POST', target: '/v1/agents/agent-1/recover' })
 
+    const createBody = Buffer.from(JSON.stringify({
+      projectId: 'project-1', name: 'New Agent', cli: 'codex', tmuxSession: '', cwd: '', goal: '', note: '', autoStart: true,
+    }))
+    const createResponse = await fetch(`http://127.0.0.1:${address.port}/v1/agents`, {
+      method: 'POST',
+      headers: { ...headers(createBody), 'content-type': 'application/json' },
+      body: createBody,
+    })
+    expect(createResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'POST', target: '/v1/agents' })
+
+    const settingsBody = Buffer.from(JSON.stringify({ name: 'Reviewer', displayName: 'Reviewer terminal' }))
+    const settingsResponse = await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/settings`, {
+      method: 'POST',
+      headers: { ...headers(settingsBody), 'content-type': 'application/json' },
+      body: settingsBody,
+    })
+    expect(settingsResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'POST', target: '/v1/agents/agent-1/settings' })
+
+    const removeBody = Buffer.from('{}')
+    const removeResponse = await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/remove`, {
+      method: 'POST',
+      headers: { ...headers(removeBody), 'content-type': 'application/json' },
+      body: removeBody,
+    })
+    expect(removeResponse.status).toBe(200)
+    expect(received).toMatchObject({ method: 'POST', target: '/v1/agents/agent-1/remove' })
+
     expect((await fetch(`http://127.0.0.1:${address.port}/v1/dashboard?unused=1`, { headers: headers() })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${address.port}/v1/events?unused=1`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/settings?unused=1`, {
+      method: 'POST', headers: headers(Buffer.from('{}')), body: '{}',
+    })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?limit=21`, { headers: headers() })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?before=1&before=2`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?cursor=-1`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?direction=sideways`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?filter=tool`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?filter=user&filter=all`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?query=%20needle`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/history?query=one&query=two`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/messages/latest?cursor=-1`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/messages/history-nope`, { headers: headers() })).status).toBe(404)
+    expect((await fetch(`http://127.0.0.1:${address.port}/v1/agents/agent-1/messages/history-1?cursor=1&cursor=2`, { headers: headers() })).status).toBe(404)
   })
 
   it('returns JSON authorization failure before flushing SSE headers', async () => {

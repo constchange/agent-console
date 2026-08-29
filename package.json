@@ -1,6 +1,6 @@
 {
   "name": "agent-console",
-  "version": "0.6.13",
+  "version": "0.6.27",
   "description": "A local mission control dashboard for Codex CLI, Claude Code, Antigravity CLI, tmux, terminals, backends and workers.",
   "homepage": "https://github.com/constchange/agent-console",
   "repository": {
@@ -68,6 +68,7 @@
       }
     ],
     "asar": true,
+    "afterPack": "scripts/after-pack.cjs",
     "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"

@@ -20,6 +20,7 @@ import type {
   CoreConnectionPhase,
   CoreConnectionState,
   CoreHealth,
+  CreateAgentInput,
   DiscoveredItem,
   Project,
   ProjectGroup,
@@ -29,7 +30,7 @@ import type {
 } from '../shared/types'
 import { Dashboard } from './components/Dashboard'
 import { DiscoveryDrawer } from './components/DiscoveryDrawer'
-import { AgentDeleteDialog, AgentEditor, GroupEditor, ProjectEditor, SettingsEditor } from './components/Editors'
+import { AgentCreator, AgentDeleteDialog, AgentEditor, GroupEditor, ProjectEditor, SettingsEditor } from './components/Editors'
 import { Sidebar } from './components/Sidebar'
 import { getApi } from './lib/api'
 import { STATUS_META, uniqueId } from './lib/format'
@@ -44,6 +45,7 @@ import {
 
 type EditorState =
   | { type: 'agent'; initial: Partial<AgentConfig>; existing: boolean }
+  | { type: 'create-agent'; projectId?: string }
   | { type: 'project'; initial?: Project; groupId?: string }
   | { type: 'group'; initial?: ProjectGroup }
   | { type: 'delete-agent'; agent: AgentConfig }
@@ -207,6 +209,14 @@ export default function App() {
         setSnapshot(next)
       }
     })
+    const unsubscribeState = api.onStateChanged((next) => {
+      if (!active) return
+      latestSaveRef.current += 1
+      latestDurableSaveRef.current = latestSaveRef.current
+      stateRef.current = next
+      durableStateRef.current = next
+      setState(next)
+    })
     const unsubscribeUpdates = api.onUpdateState((next) => {
       if (active) setUpdateState(next)
     })
@@ -222,6 +232,7 @@ export default function App() {
     return () => {
       active = false
       unsubscribe()
+      unsubscribeState()
       unsubscribeUpdates()
       unsubscribeCore()
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
@@ -429,6 +440,28 @@ export default function App() {
     }, existing ? 'Agent updated' : 'Agent added to Mission Control')
   }
 
+  const createAgent = async (input: CreateAgentInput) => {
+    try {
+      const result = await api.createAgent(input)
+      latestSaveRef.current += 1
+      latestDurableSaveRef.current = latestSaveRef.current
+      stateRef.current = result.state
+      durableStateRef.current = result.state
+      setState(result.state)
+      setSelectedProjectId(result.agent.projectId)
+      setEditor(null)
+      notify(
+        result.mobileAccessGranted
+          ? localizeMessage(result.preparation.message)
+          : i18n.t('Agent created, but Mobile Remote permission could not be saved.'),
+        result.preparation.ok && result.mobileAccessGranted ? 'success' : 'error',
+      )
+    } catch (error) {
+      const message = localizeMessage(error instanceof Error ? error.message : String(error))
+      throw new Error(message)
+    }
+  }
+
   const deleteAgent = (agentId: string) => {
     if (!stateRef.current?.agents.some((item) => item.id === agentId)) return
     setEditor(null)
@@ -561,7 +594,7 @@ export default function App() {
         onEditGroup={(group) => setEditor({ type: 'group', initial: group })}
         onAddProject={(groupId) => setEditor({ type: 'project', groupId })}
         onEditProject={(project) => setEditor({ type: 'project', initial: project })}
-        onAddAgent={(projectId) => setEditor({ type: 'agent', initial: { projectId }, existing: false })}
+        onAddAgent={(projectId) => setEditor({ type: 'create-agent', projectId })}
         onEditAgent={editAgent}
         onOpenAgent={(id) => void openAgent(id, true)}
         onReorderGroup={reorderGroup}
@@ -602,7 +635,7 @@ export default function App() {
           onEditAgent={editAgent}
           onDeleteAgent={(agent) => setEditor({ type: 'delete-agent', agent })}
           onEditProject={(project) => setEditor({ type: 'project', initial: project })}
-          onAddAgent={(projectId) => setEditor({ type: 'agent', initial: { projectId }, existing: false })}
+          onAddAgent={(projectId) => setEditor({ type: 'create-agent', projectId })}
           onRestoreProject={(projectId) => void restoreProject(projectId)}
         />
 
@@ -648,6 +681,16 @@ export default function App() {
           existing={editor.existing}
           onSave={(agent) => saveAgent(agent, editor.existing)}
           onDelete={editor.existing && editor.initial.id ? () => deleteAgent(editor.initial.id!) : undefined}
+          onClose={() => setEditor(null)}
+        />
+      )}
+      {editor?.type === 'create-agent' && (
+        <AgentCreator
+          key={`create-${editor.projectId ?? 'default'}`}
+          projects={orderedProjects}
+          initialProjectId={editor.projectId}
+          homeDirectory={hydrated.capabilities.homeDirectory}
+          onCreate={createAgent}
           onClose={() => setEditor(null)}
         />
       )}

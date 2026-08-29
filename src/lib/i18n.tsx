@@ -87,6 +87,29 @@ const ZH_CN: Record<string, string> = {
   'Edit {{name}}': '编辑 {{name}}',
   'Edit agent': '编辑 Agent',
   'Add Agent': '添加 Agent',
+  'Create Agent': '新建 Agent',
+  'Create a new AI CLI inside its own persistent tmux session.': '在独立、持久的 tmux 会话中创建一个新的 AI CLI。',
+  'Choose the Project and AI CLI provider': '选择所属项目与 AI CLI 厂商',
+  'AI CLI': 'AI CLI',
+  'For example: Release review': '例如：发布检查',
+  'Only this fixed CLI command can be launched; arbitrary shell commands are not accepted.': '只能启动所选的固定 CLI 命令，不接受任意 shell 命令。',
+  'Restore session UUID (optional)': '恢复会话 UUID（可选）',
+  'Gemini CLI does not share Antigravity conversation IDs.': 'Gemini CLI 不与 Antigravity 共用会话 ID。',
+  'Core verifies this identifier in the selected provider’s local history before starting tmux.': 'Core 会先在所选厂商的本地历史中验证该标识，再启动 tmux。',
+  'Recovery session ID is invalid.': '恢复会话 ID 无效。',
+  'Gemini CLI does not use Antigravity conversation IDs; start it without a recovery UUID.': 'Gemini CLI 不使用 Antigravity conversation ID；请留空恢复 UUID 后新建。',
+  'Exact provider session recovery is unavailable.': '当前无法执行厂商会话的精确恢复。',
+  'The requested UUID was not found in the selected provider’s local history.': '在所选厂商的本地历史中找不到该 UUID。',
+  'That provider conversation is already managed by another Agent.': '该厂商会话已由另一个 Agent 管理。',
+  'tmux workspace': 'tmux 工作区',
+  'The CLI starts detached and survives a closed terminal window': 'CLI 会在后台启动，关闭终端窗口后仍继续运行',
+  'Leave empty to use the Mint user home directory. The folder must already exist.': '留空时使用 Mint 用户主目录；填写的文件夹必须已经存在。',
+  'Enter a custom tmux name': '手动输入 tmux 名称',
+  'Otherwise Core allocates a readable name that does not conflict with configured or running sessions.': '不勾选时由 Core 自动分配一个不与已配置或正在运行的会话冲突的名称。',
+  'tmux session names may only use letters, numbers, dot, dash, and underscore.': 'tmux 名称只能包含英文字母、数字、点、短横线和下划线。',
+  'Creating…': '正在创建…',
+  'Create and start': '创建并启动',
+  'Agent created, but Mobile Remote permission could not be saved.': 'Agent 已创建，但手机遥控权限未能保存。',
   'LOCAL SYSTEM': '本机系统',
   '{{count}} terminals · tmux ready': '{{count}} 个终端 · tmux 已就绪',
   '{{count}} terminals · tmux unavailable': '{{count}} 个终端 · tmux 不可用',
@@ -125,6 +148,7 @@ const ZH_CN: Record<string, string> = {
   'Working folder': '运行文件夹',
   'Codex UUID': 'Codex UUID',
   'Claude session ID': 'Claude 会话 ID',
+  'Gemini session ID': 'Gemini 会话 ID',
   'Antigravity conversation ID': 'Antigravity 对话 ID',
   'Session ID': '会话 ID',
   'First command': '第一条命令',
@@ -350,7 +374,7 @@ const ZH_CN: Record<string, string> = {
   'Keep': '保留',
   'Revoke now': '立即撤销',
   'Agent permissions': 'Agent 权限',
-  'New Agents are hidden from phones. Live tmux frames require explicit view permission and a verified AI CLI binding.': '新 Agent 默认不会显示在手机上。实时 tmux 画面需要明确授予查看权限，并通过 AI CLI 身份绑定复核。',
+  'Managed Agents are shared with every active paired phone by default. Turn off individual permissions here to restrict access; live terminal frames still require a verified AI CLI binding.': 'Agent 一旦纳入管理，默认会完整同步给每台已激活的配对手机。如需限制访问，请在此手动关闭相应权限；实时终端画面仍需通过 AI CLI 身份绑定复核。',
   'No Agent permissions yet': '尚无 Agent 权限',
   'Add an Agent to a Project before allowing phone access.': '请先把 Agent 添加到项目，再允许手机访问。',
   'Status': '状态',
@@ -450,7 +474,6 @@ const ZH_CN: Record<string, string> = {
   'No supported terminal was found. Install GNOME Terminal, Kitty, or Ghostty.': '未找到受支持的终端。请安装 GNOME Terminal、Kitty 或 Ghostty。',
   'Install wmctrl to let Agent Console close external terminal windows.': '请安装 wmctrl，以便 Agent Console 关闭外部终端窗口。',
   'This Agent uses tmux, but tmux is not installed.': '此 Agent 使用 tmux，但系统尚未安装 tmux。',
-  'tmux session names may only use letters, numbers, dot, dash, and underscore.': 'tmux 会话名称只能使用字母、数字、点、短横线和下划线。',
   'No launch command or tmux session is configured in this project.': '此项目中没有配置启动命令或 tmux 会话。',
   'Install a private remote.env file and restart the Console Core before using Mobile Remote.': '请安装私有 remote.env 文件并重启 Console Core，然后再使用手机遥控。',
   'Mobile Remote is configured but disarmed. Deployment checks must pass before enabling it.': '手机遥控已配置但尚未武装。部署检查通过后才能启用。',
@@ -644,6 +667,12 @@ function localizedMessage(source: string, language: UiLanguage, t: I18n['t']): s
   if (match) return `${match[1]} 已在运行`
   match = source.match(/^(.+) started$/)
   if (match) return `${match[1]} 已启动`
+  match = source.match(/^(.+) started in tmux session (.+)\.$/)
+  if (match) return `${match[1]} 已在 tmux 会话 ${match[2]} 中启动。`
+  match = source.match(/^tmux session (.+) is already in use\.$/)
+  if (match) return `tmux 会话 ${match[1]} 已被占用。`
+  match = source.match(/^(Codex|Claude|Gemini|Antigravity) CLI is not installed on this workstation\.$/)
+  if (match) return `这台电脑尚未安装 ${match[1]} CLI。`
   match = source.match(/^(.+) is resuming its saved (Codex|Claude|Antigravity) session\.$/)
   if (match) return `${match[1]} 正在恢复已保存的 ${match[2]} 会话。`
   match = source.match(/^(.+) opened the (Codex|Claude) history picker because no unique saved conversation could be identified\.$/)

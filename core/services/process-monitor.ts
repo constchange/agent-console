@@ -12,10 +12,16 @@ import type {
   TmuxPaneInfo,
 } from '../../shared/types'
 import { isAiCliKind } from '../../shared/types'
-import type { RemoteHistoryProvider } from '../../shared/remote-protocol'
+import type {
+  RemoteHistoryDirection,
+  RemoteHistoryFilter,
+  RemoteHistoryProvider,
+  RemoteMessageDocumentSelector,
+} from '../../shared/remote-protocol'
 import { classifyProcess, inferStatus, suggestedPresentation } from './classification'
 import { AiSessionInspector } from './ai-session-inspector'
 import type { SessionHistoryPage } from './session-history-reader'
+import type { SessionMessageDocumentChunk } from './ai-session-inspector'
 import { SystemManager } from './system-manager'
 
 const execFileAsync = promisify(execFile)
@@ -606,10 +612,22 @@ export class ProcessMonitor {
   historyPage(
     provider: RemoteHistoryProvider,
     sessionId: string,
-    before: number | null,
+    cursor: number | null,
     limit: number,
+    direction: RemoteHistoryDirection = 'backward',
+    filter: RemoteHistoryFilter = 'all',
+    query: string | null = null,
   ): Promise<SessionHistoryPage | null> {
-    return this.aiSessions.historyPage(provider, sessionId, before, limit)
+    return this.aiSessions.historyPage(provider, sessionId, cursor, limit, direction, filter, query)
+  }
+
+  messageDocument(
+    provider: RemoteHistoryProvider,
+    sessionId: string,
+    selector: RemoteMessageDocumentSelector,
+    cursor: number,
+  ): Promise<SessionMessageDocumentChunk | null> {
+    return this.aiSessions.messageDocument(provider, sessionId, selector, cursor)
   }
 
   async scan(includeDiscovery = this.activeClients > 0): Promise<RuntimeSnapshot> {

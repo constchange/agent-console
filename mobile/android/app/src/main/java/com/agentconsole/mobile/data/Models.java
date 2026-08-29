@@ -44,15 +44,17 @@ public final class Models {
     public static final class Capabilities {
         public final boolean view;
         public final boolean viewEvents;
+        public final boolean manage;
         public final boolean terminal;
         public final boolean recover;
         public final boolean message;
         public final boolean approve;
         public final boolean interrupt;
 
-        public Capabilities(boolean view, boolean viewEvents, boolean terminal, boolean recover, boolean message, boolean approve, boolean interrupt) {
+        public Capabilities(boolean view, boolean viewEvents, boolean manage, boolean terminal, boolean recover, boolean message, boolean approve, boolean interrupt) {
             this.view = view;
             this.viewEvents = viewEvents;
+            this.manage = manage;
             this.terminal = terminal;
             this.recover = recover;
             this.message = message;
@@ -100,12 +102,15 @@ public final class Models {
         public final String projectId;
         public final int order;
         public final String name;
+        public final String displayName;
         public final String kind;
+        public final String cli;
         public final String emoji;
         public final String color;
         public final String status;
         public final Integer pid;
         public final String sessionId;
+        public final String tmuxSession;
         public final String updatedAt;
         public final String createdAt;
         public final String workingDirectory;
@@ -122,12 +127,15 @@ public final class Models {
                 String projectId,
                 int order,
                 String name,
+                String displayName,
                 String kind,
+                String cli,
                 String emoji,
                 String color,
                 String status,
                 Integer pid,
                 String sessionId,
+                String tmuxSession,
                 String updatedAt,
                 String createdAt,
                 String workingDirectory,
@@ -143,12 +151,15 @@ public final class Models {
             this.projectId = projectId;
             this.order = order;
             this.name = name;
+            this.displayName = displayName;
             this.kind = kind;
+            this.cli = cli;
             this.emoji = emoji;
             this.color = color;
             this.status = status;
             this.pid = pid;
             this.sessionId = sessionId;
+            this.tmuxSession = tmuxSession;
             this.updatedAt = updatedAt;
             this.createdAt = createdAt;
             this.workingDirectory = workingDirectory;
@@ -167,12 +178,24 @@ public final class Models {
         public final List<ProjectGroup> groups;
         public final List<Project> projects;
         public final List<Agent> agents;
+        public final EventCursor cursor;
 
         public Dashboard(String capturedAt, List<ProjectGroup> groups, List<Project> projects, List<Agent> agents) {
+            this(capturedAt, groups, projects, agents, new EventCursor("", 0, 0));
+        }
+
+        public Dashboard(
+                String capturedAt,
+                List<ProjectGroup> groups,
+                List<Project> projects,
+                List<Agent> agents,
+                EventCursor cursor
+        ) {
             this.capturedAt = capturedAt;
             this.groups = List.copyOf(groups);
             this.projects = List.copyOf(projects);
             this.agents = List.copyOf(agents);
+            this.cursor = cursor;
         }
 
         public Project project(String id) {
@@ -205,21 +228,49 @@ public final class Models {
         }
     }
 
+    public static final class EventCursor {
+        public final String streamId;
+        public final long oldestAvailableSeq;
+        public final long latestSeq;
+
+        public EventCursor(String streamId, long oldestAvailableSeq, long latestSeq) {
+            this.streamId = streamId;
+            this.oldestAvailableSeq = oldestAvailableSeq;
+            this.latestSeq = latestSeq;
+        }
+    }
+
     public static final class TerminalFrame {
+        public final String agentId;
         public final String taskId;
         public final String content;
         public final String capturedAt;
         public final int sequence;
         public final int columns;
         public final int rows;
+        public final String taskStatus;
+        public final int taskVersion;
 
-        public TerminalFrame(String taskId, String content, String capturedAt, int sequence, int columns, int rows) {
+        public TerminalFrame(
+                String agentId,
+                String taskId,
+                String content,
+                String capturedAt,
+                int sequence,
+                int columns,
+                int rows,
+                String taskStatus,
+                int taskVersion
+        ) {
+            this.agentId = agentId;
             this.taskId = taskId;
             this.content = content;
             this.capturedAt = capturedAt;
             this.sequence = sequence;
             this.columns = columns;
             this.rows = rows;
+            this.taskStatus = taskStatus;
+            this.taskVersion = taskVersion;
         }
     }
 
@@ -247,6 +298,10 @@ public final class Models {
         public final long sourceBytes;
         public final long scannedBytes;
         public final List<HistoryEntry> entries;
+        public final String direction;
+        public final String filter;
+        public final String query;
+        public final Long nextCursor;
         public final Long nextBefore;
         public final boolean hasMore;
 
@@ -258,6 +313,10 @@ public final class Models {
                 long sourceBytes,
                 long scannedBytes,
                 List<HistoryEntry> entries,
+                String direction,
+                String filter,
+                String query,
+                Long nextCursor,
                 Long nextBefore,
                 boolean hasMore
         ) {
@@ -268,8 +327,112 @@ public final class Models {
             this.sourceBytes = sourceBytes;
             this.scannedBytes = scannedBytes;
             this.entries = List.copyOf(entries);
+            this.direction = direction;
+            this.filter = filter;
+            this.query = query;
+            this.nextCursor = nextCursor;
             this.nextBefore = nextBefore;
             this.hasMore = hasMore;
+        }
+    }
+
+    public static final class MessageDocumentChunk {
+        public final String agentId;
+        public final String provider;
+        public final String sessionId;
+        public final String messageId;
+        public final String role;
+        public final String timestamp;
+        public final String fingerprint;
+        public final int cursor;
+        public final String content;
+        public final Integer nextCursor;
+        public final boolean complete;
+
+        public MessageDocumentChunk(
+                String agentId,
+                String provider,
+                String sessionId,
+                String messageId,
+                String role,
+                String timestamp,
+                String fingerprint,
+                int cursor,
+                String content,
+                Integer nextCursor,
+                boolean complete
+        ) {
+            this.agentId = agentId;
+            this.provider = provider;
+            this.sessionId = sessionId;
+            this.messageId = messageId;
+            this.role = role;
+            this.timestamp = timestamp;
+            this.fingerprint = fingerprint;
+            this.cursor = cursor;
+            this.content = content;
+            this.nextCursor = nextCursor;
+            this.complete = complete;
+        }
+    }
+
+    public static final class AgentCreation {
+        public final String agentId;
+        public final String projectId;
+        public final String name;
+        public final String kind;
+        public final String tmuxSession;
+        public final boolean mobileAccessGranted;
+        public final boolean started;
+        public final String action;
+        public final String message;
+
+        public AgentCreation(
+                String agentId,
+                String projectId,
+                String name,
+                String kind,
+                String tmuxSession,
+                boolean mobileAccessGranted,
+                boolean started,
+                String action,
+                String message
+        ) {
+            this.agentId = agentId;
+            this.projectId = projectId;
+            this.name = name;
+            this.kind = kind;
+            this.tmuxSession = tmuxSession;
+            this.mobileAccessGranted = mobileAccessGranted;
+            this.started = started;
+            this.action = action;
+            this.message = message;
+        }
+    }
+
+    public static final class AgentUpdate {
+        public final String agentId;
+        public final String name;
+        public final String displayName;
+
+        public AgentUpdate(String agentId, String name, String displayName) {
+            this.agentId = agentId;
+            this.name = name;
+            this.displayName = displayName;
+        }
+    }
+
+    public static final class AgentRemoval {
+        public final String agentId;
+        public final String name;
+        public final boolean removed;
+        public final boolean processPreserved;
+
+        public AgentRemoval(String agentId, String name, boolean removed, boolean processPreserved) {
+            this.agentId = agentId;
+            this.name = name;
+            this.removed = removed;
+            this.processPreserved = processPreserved;
         }
     }
 
@@ -299,7 +462,15 @@ public final class Models {
         List<Agent> agents = new ArrayList<>();
         JSONArray agentArray = json.getJSONArray("agents");
         for (int index = 0; index < agentArray.length(); index++) agents.add(parseAgent(agentArray.getJSONObject(index)));
-        return new Dashboard(json.getString("capturedAt"), groups, projects, agents);
+        JSONObject cursorJson = json.optJSONObject("cursor");
+        EventCursor cursor = cursorJson == null
+                ? new EventCursor("", 0, 0)
+                : new EventCursor(
+                        clean(cursorJson, "streamId"),
+                        Math.max(0, cursorJson.optLong("oldestAvailableSeq", 0)),
+                        Math.max(0, cursorJson.optLong("latestSeq", 0))
+                );
+        return new Dashboard(json.getString("capturedAt"), groups, projects, agents, cursor);
     }
 
     public static Agent parseAgent(JSONObject item) throws JSONException {
@@ -307,6 +478,7 @@ public final class Models {
         Capabilities capabilities = new Capabilities(
                 capabilityJson.getBoolean("view"),
                 capabilityJson.getBoolean("viewEvents"),
+                capabilityJson.optBoolean("manage", false),
                 capabilityJson.optBoolean("terminal", false),
                 capabilityJson.optBoolean("recover", false),
                 capabilityJson.getBoolean("message"),
@@ -319,12 +491,15 @@ public final class Models {
                 item.getString("projectId"),
                 item.getInt("order"),
                 item.getString("name"),
+                item.optString("displayName", item.getString("name")),
                 item.getString("kind"),
+                item.optString("cli", item.getString("kind")),
                 clean(item, "emoji"),
                 clean(item, "color"),
                 item.getString("status"),
                 nullableInteger(item, "pid"),
                 clean(item, "sessionId"),
+                clean(item, "tmuxSession"),
                 item.getString("updatedAt"),
                 nullable(item, "createdAt"),
                 clean(item, "workingDirectory"),
@@ -354,12 +529,15 @@ public final class Models {
 
     public static TerminalFrame parseTerminalFrame(JSONObject item) throws JSONException {
         return new TerminalFrame(
+                clean(item, "agentId"),
                 item.getString("taskId"),
                 clean(item, "content"),
                 item.getString("capturedAt"),
                 item.getInt("sequence"),
                 item.getInt("columns"),
-                item.getInt("rows")
+                item.getInt("rows"),
+                clean(item, "taskStatus"),
+                item.optInt("taskVersion", 0)
         );
     }
 
@@ -377,6 +555,9 @@ public final class Models {
             ));
         }
         Long nextBefore = item.isNull("nextBefore") ? null : item.getLong("nextBefore");
+        Long nextCursor = item.has("nextCursor") && !item.isNull("nextCursor")
+                ? item.getLong("nextCursor")
+                : nextBefore;
         return new HistoryPage(
                 item.getString("agentId"),
                 item.getString("provider"),
@@ -385,8 +566,60 @@ public final class Models {
                 item.getLong("sourceBytes"),
                 item.getLong("scannedBytes"),
                 entries,
+                item.optString("direction", "backward"),
+                item.optString("filter", "all"),
+                nullable(item, "query"),
+                nextCursor,
                 nextBefore,
                 item.getBoolean("hasMore")
+        );
+    }
+
+    public static MessageDocumentChunk parseMessageDocumentChunk(JSONObject item) throws JSONException {
+        return new MessageDocumentChunk(
+                item.getString("agentId"),
+                item.getString("provider"),
+                item.getString("sessionId"),
+                item.getString("messageId"),
+                item.getString("role"),
+                nullable(item, "timestamp"),
+                item.getString("fingerprint"),
+                item.getInt("cursor"),
+                clean(item, "content"),
+                item.has("nextCursor") && !item.isNull("nextCursor") ? item.getInt("nextCursor") : null,
+                item.getBoolean("complete")
+        );
+    }
+
+    public static AgentCreation parseAgentCreation(JSONObject item) throws JSONException {
+        JSONObject preparation = item.getJSONObject("preparation");
+        return new AgentCreation(
+                item.getString("agentId"),
+                item.getString("projectId"),
+                item.getString("name"),
+                item.getString("kind"),
+                item.getString("tmuxSession"),
+                item.getBoolean("mobileAccessGranted"),
+                preparation.getBoolean("ok"),
+                clean(preparation, "action"),
+                clean(preparation, "message")
+        );
+    }
+
+    public static AgentUpdate parseAgentUpdate(JSONObject item) throws JSONException {
+        return new AgentUpdate(
+                item.getString("agentId"),
+                item.getString("name"),
+                item.getString("displayName")
+        );
+    }
+
+    public static AgentRemoval parseAgentRemoval(JSONObject item) throws JSONException {
+        return new AgentRemoval(
+                item.getString("agentId"),
+                item.getString("name"),
+                item.getBoolean("removed"),
+                item.getBoolean("processPreserved")
         );
     }
 

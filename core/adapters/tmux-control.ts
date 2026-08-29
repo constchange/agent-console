@@ -1,13 +1,22 @@
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { ActionResult, AgentKind } from '../../shared/types'
+import type { RemoteTerminalKey } from '../../shared/remote-protocol'
+import { classifyProcess } from '../services/classification'
 
 const execFileAsync = promisify(execFile)
 const ANSI_PATTERN = /[\u001b\u009b][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g
 const MAX_REMOTE_MESSAGE_BYTES = 8 * 1024
 const MAX_CAPTURE_BYTES = 16 * 1024
+const MIN_PASTE_SETTLE_MS = 220
+const MAX_PASTE_SETTLE_MS = 600
+const MODE_CANCEL_SETTLE_MS = 40
+const SUBMIT_SETTLE_MS = 80
+const SHELL_COMMANDS = new Set(['bash', 'csh', 'dash', 'elvish', 'fish', 'ksh', 'nu', 'sh', 'tcsh', 'zsh'])
+type TmuxAiKind = Extract<AgentKind, 'codex' | 'claude' | 'antigravity'>
 
 export interface TmuxProcessIdentity {
   session: string
@@ -16,12 +25,17 @@ export interface TmuxProcessIdentity {
   foregroundPid: number
   foregroundStartTime: string
   command: string
+  commandLineHash: string
+  kind: Extract<AgentKind, 'codex' | 'claude' | 'antigravity'>
+  paneInMode: boolean
+  paneInputOff: boolean
 }
 
 export interface TmuxCommandRunner {
   exec(file: string, args: string[], options?: { timeout?: number; maxBuffer?: number }): Promise<{ stdout: string }>
   writeStdin(file: string, args: string[], input: string, options?: { timeout?: number }): Promise<void>
   readFile(filePath: string): Promise<string>
+  delay(milliseconds: number): Promise<void>
 }
 
 function defaultRunner(): TmuxCommandRunner {
@@ -57,6 +71,7 @@ function defaultRunner(): TmuxCommandRunner {
       child.stdin.end(input)
     }),
     readFile: (filePath) => fs.readFile(filePath, 'utf8'),
+    delay: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   }
 }
 
@@ -68,23 +83,72 @@ function validateSession(session: string): string {
   return value
 }
 
-function aiCommandKind(value: string): Extract<AgentKind, 'codex' | 'claude' | 'antigravity'> | null {
+function aiCommandKind(value: string): TmuxAiKind | null {
   const command = path.basename(value.trim()).toLowerCase()
   if (command === 'codex' || command === 'codex.exe' || /^codex[-_][a-z0-9._-]+$/.test(command)) return 'codex'
   if (command === 'claude' || command === 'claude.exe' || /^claude[-_][a-z0-9._-]+$/.test(command)) return 'claude'
-  if (command === 'agy' || command === 'antigravity-cli') return 'antigravity'
+  if (command === 'agy' || command === 'antigravity-cli' || command === 'gemini') return 'antigravity'
   return null
 }
 
-function parseStartTime(stat: string): string {
+interface LinuxProcessStat {
+  state: string
+  parentPid: number
+  processGroup: number
+  session: number
+  terminal: number
+  foregroundProcessGroup: number
+  startTime: string
+}
+
+interface InspectedProcess {
+  pid: number
+  command: string
+  commandLine: string
+  kind: TmuxAiKind | null
+  stat: LinuxProcessStat
+}
+
+function parseProcessStat(stat: string): LinuxProcessStat {
   const endOfCommand = stat.lastIndexOf(')')
   if (endOfCommand < 0) throw new Error('The foreground process identity could not be read.')
   const fields = stat.slice(endOfCommand + 2).trim().split(/\s+/)
+  const parentPid = Number(fields[1])
+  const processGroup = Number(fields[2])
+  const session = Number(fields[3])
+  const terminal = Number(fields[4])
+  const foregroundProcessGroup = Number(fields[5])
   const startTime = fields[19]
-  if (!startTime || !/^\d+$/.test(startTime)) {
+  if (!fields[0]
+    || !Number.isInteger(parentPid)
+    || !Number.isInteger(processGroup)
+    || !Number.isInteger(session)
+    || !Number.isInteger(terminal)
+    || !Number.isInteger(foregroundProcessGroup)
+    || !startTime
+    || !/^\d+$/.test(startTime)) {
     throw new Error('The foreground process start time could not be read.')
   }
-  return startTime
+  return {
+    state: fields[0],
+    parentPid,
+    processGroup,
+    session,
+    terminal,
+    foregroundProcessGroup,
+    startTime,
+  }
+}
+
+function childProcessIds(stdout: string, parentPid: number): number[] {
+  const result = new Set<number>()
+  for (const line of stdout.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)(?:\s+.*)?$/.exec(line)
+    if (!match || Number(match[2]) !== parentPid) continue
+    const pid = Number(match[1])
+    if (Number.isInteger(pid) && pid > 1) result.add(pid)
+  }
+  return [...result]
 }
 
 function sameIdentity(actual: TmuxProcessIdentity, expected: TmuxProcessIdentity): boolean {
@@ -94,6 +158,15 @@ function sameIdentity(actual: TmuxProcessIdentity, expected: TmuxProcessIdentity
     && actual.foregroundPid === expected.foregroundPid
     && actual.foregroundStartTime === expected.foregroundStartTime
     && actual.command === expected.command
+    && actual.commandLineHash === expected.commandLineHash
+    && actual.kind === expected.kind
+}
+
+function pasteSettleMilliseconds(text: string): number {
+  return Math.min(
+    MAX_PASTE_SETTLE_MS,
+    MIN_PASTE_SETTLE_MS + Math.ceil(Buffer.byteLength(text, 'utf8') / 24),
+  )
 }
 
 function safeMessage(value: string): string {
@@ -114,10 +187,105 @@ function bufferName(requestId: string): string {
   return `agent-console-${normalized}`
 }
 
+function terminalKeyHex(key: RemoteTerminalKey): string {
+  if (key === 'tab') return '09'
+  if (key === 'enter') return '0d'
+  if (key === 'escape') return '1b'
+  const character = key.slice('ctrl:'.length)
+  const codePoint = character.codePointAt(0)
+  if (character.length !== 1 || codePoint == null) throw new Error('The terminal key is invalid.')
+  if (/^[a-z]$/.test(character)) return (codePoint & 0x1f).toString(16).padStart(2, '0')
+  const controls: Record<string, number> = {
+    '@': 0x00,
+    '[': 0x1b,
+    '\\': 0x1c,
+    ']': 0x1d,
+    '^': 0x1e,
+    '_': 0x1f,
+    '?': 0x7f,
+  }
+  const control = controls[character]
+  if (control == null) throw new Error('The terminal Ctrl combination is invalid.')
+  return control.toString(16).padStart(2, '0')
+}
+
 export class TmuxControlAdapter {
   constructor(private readonly runner: TmuxCommandRunner = defaultRunner()) {}
 
-  async inspect(sessionValue: string): Promise<TmuxProcessIdentity> {
+  private async inspectProcess(pid: number): Promise<InspectedProcess> {
+    const [processName, statValue, commandLineValue] = await Promise.all([
+      this.runner.exec('ps', ['-o', 'comm=', '-p', String(pid)], {
+        timeout: 1_500,
+        maxBuffer: 20_000,
+      }),
+      this.runner.readFile(`/proc/${pid}/stat`),
+      this.runner.readFile(`/proc/${pid}/cmdline`),
+    ])
+    const command = path.basename(processName.stdout.trim())
+    const commandLine = commandLineValue.replace(/\0/g, ' ').trim()
+    const classified = classifyProcess(command, commandLine)
+    const kind = aiCommandKind(command)
+      ?? (classified === 'codex' || classified === 'claude' || classified === 'antigravity' ? classified : null)
+    return {
+      pid,
+      command,
+      commandLine,
+      kind,
+      stat: parseProcessStat(statValue),
+    }
+  }
+
+  /**
+   * v0.6.14-v0.6.16 created AI panes as `bash -lc 'provider; exec bash'`.
+   * Non-interactive bash keeps itself and the provider child in one foreground
+   * process group, so tpgid points at bash even while the provider owns the
+   * visible TUI. Preserve those live sessions only when one direct AI child is
+   * proven to share the exact tmux PTY, session and foreground process group.
+   * Any ambiguity remains read-only.
+   */
+  private async inspectLegacyWrappedProvider(
+    wrapper: InspectedProcess,
+    expectedKind?: AgentKind,
+  ): Promise<InspectedProcess | null> {
+    if (!SHELL_COMMANDS.has(wrapper.command.toLowerCase())
+      || wrapper.stat.processGroup !== wrapper.pid
+      || wrapper.stat.foregroundProcessGroup !== wrapper.pid
+      || wrapper.stat.terminal === 0) {
+      return null
+    }
+    let stdout = ''
+    try {
+      const children = await this.runner.exec(
+        'ps',
+        ['-ww', '-o', 'pid=,ppid=,comm=,args=', '--ppid', String(wrapper.pid)],
+        { timeout: 1_500, maxBuffer: 200_000 },
+      )
+      stdout = children.stdout
+    } catch {
+      return null
+    }
+    const pids = childProcessIds(stdout, wrapper.pid)
+    if (pids.length === 0 || pids.length > 32) return null
+    const inspected = await Promise.all(pids.map(async (pid) => {
+      try {
+        return await this.inspectProcess(pid)
+      } catch {
+        return null
+      }
+    }))
+    const candidates = inspected.filter((item): item is InspectedProcess => Boolean(item
+      && item.kind
+      && (!expectedKind || item.kind === expectedKind)
+      && item.stat.parentPid === wrapper.pid
+      && item.stat.processGroup === wrapper.pid
+      && item.stat.session === wrapper.stat.session
+      && item.stat.terminal === wrapper.stat.terminal
+      && item.stat.foregroundProcessGroup === wrapper.pid
+      && !/[ZTX]/.test(item.stat.state)))
+    return candidates.length === 1 ? candidates[0] : null
+  }
+
+  async inspect(sessionValue: string, expectedKind?: AgentKind): Promise<TmuxProcessIdentity> {
     const session = validateSession(sessionValue)
     // A bare target such as "codex" may be resolved by tmux as a prefix,
     // window name, or session-group name (for example to "codex3"). The
@@ -125,7 +293,14 @@ export class TmuxControlAdapter {
     // selects that session's current window. This also prevents a linked
     // session alias from silently cross-binding to another configured Agent.
     const sessionTarget = `=${session}:`
-    const format = ['#{pane_id}', '#{pane_pid}', '#{pane_current_command}', '#{pane_dead}'].join('\t')
+    const format = [
+      '#{pane_id}',
+      '#{pane_pid}',
+      '#{pane_current_command}',
+      '#{pane_dead}',
+      '#{pane_in_mode}',
+      '#{pane_input_off}',
+    ].join('\t')
     const { stdout } = await this.runner.exec('tmux', ['list-panes', '-t', sessionTarget, '-F', format], {
       timeout: 2_500,
       maxBuffer: 100_000,
@@ -134,15 +309,12 @@ export class TmuxControlAdapter {
     if (rows.length !== 1) {
       throw new Error('Remote control requires exactly one pane in the configured tmux session.')
     }
-    const [paneId, panePidText, currentCommand, dead] = rows[0].split('\t')
+    const [paneId, panePidText, currentCommand, dead, paneInModeText, paneInputOffText] = rows[0].split('\t')
     const panePid = Number(panePidText)
     if (!/^%\d+$/.test(paneId ?? '') || !Number.isInteger(panePid) || panePid <= 1 || dead === '1') {
       throw new Error('The configured tmux pane is not safely actionable.')
     }
     const paneKind = aiCommandKind(currentCommand ?? '')
-    if (!paneKind) {
-      throw new Error('The tmux pane is no longer running a supported AI CLI; remote input was refused.')
-    }
 
     const foreground = await this.runner.exec('ps', ['-o', 'tpgid=', '-p', String(panePid)], {
       timeout: 1_500,
@@ -152,23 +324,56 @@ export class TmuxControlAdapter {
     if (!Number.isInteger(foregroundPid) || foregroundPid <= 1) {
       throw new Error('The foreground AI CLI process could not be identified.')
     }
-    const processName = await this.runner.exec('ps', ['-o', 'comm=', '-p', String(foregroundPid)], {
-      timeout: 1_500,
-      maxBuffer: 20_000,
-    })
-    const command = path.basename(processName.stdout.trim())
-    if (aiCommandKind(command) !== paneKind) {
+    let processInfo = await this.inspectProcess(foregroundPid)
+    if (!processInfo.kind) {
+      processInfo = await this.inspectLegacyWrappedProvider(processInfo, expectedKind) ?? processInfo
+    }
+    const processKind = processInfo.kind
+    if (!processKind || paneKind && processKind !== paneKind || expectedKind && processKind !== expectedKind) {
       throw new Error('The tmux foreground process is not the expected AI CLI; remote input was refused.')
     }
-    const stat = await this.runner.readFile(`/proc/${foregroundPid}/stat`)
     return {
       session,
       paneId,
       panePid,
-      foregroundPid,
-      foregroundStartTime: parseStartTime(stat),
-      command,
+      foregroundPid: processInfo.pid,
+      foregroundStartTime: processInfo.stat.startTime,
+      command: processInfo.command,
+      commandLineHash: createHash('sha256').update(processInfo.commandLine).digest('hex'),
+      kind: processKind,
+      paneInMode: paneInModeText === '1',
+      paneInputOff: paneInputOffText === '1',
     }
+  }
+
+  private async preparePaneForInput(
+    session: string,
+    expectedIdentity: TmuxProcessIdentity,
+    phase: string,
+  ): Promise<TmuxProcessIdentity> {
+    let actual = await this.inspect(session)
+    if (!sameIdentity(actual, expectedIdentity)) {
+      throw new Error(`The AI CLI process changed ${phase}; remote input was refused.`)
+    }
+    if (actual.paneInputOff) {
+      throw new Error('The verified tmux pane has input disabled; remote input was refused.')
+    }
+    if (!actual.paneInMode) return actual
+
+    // A pane in tmux copy/view mode does not forward injected keys or pasted
+    // bytes to its foreground application. A phone-side Send is an explicit
+    // request to operate the CLI, so leave that transient mode first and then
+    // re-prove both the process identity and the pane input state.
+    await this.runner.exec('tmux', ['send-keys', '-X', '-t', actual.paneId, 'cancel'], { timeout: 1_500 })
+    await this.runner.delay(MODE_CANCEL_SETTLE_MS)
+    actual = await this.inspect(session)
+    if (!sameIdentity(actual, expectedIdentity)) {
+      throw new Error(`The AI CLI process changed while tmux mode was closed ${phase}.`)
+    }
+    if (actual.paneInputOff || actual.paneInMode) {
+      throw new Error('The verified tmux pane did not return to its normal input mode.')
+    }
+    return actual
   }
 
   async sendMessage(
@@ -178,36 +383,43 @@ export class TmuxControlAdapter {
     requestId: string,
   ): Promise<ActionResult> {
     const text = safeMessage(value)
-    const actual = await this.inspect(session)
+    const actual = await this.preparePaneForInput(session, expectedIdentity, 'before delivery')
     if (!sameIdentity(actual, expectedIdentity)) {
       throw new Error('The AI CLI process changed after this task was observed; remote input was refused.')
     }
     const name = bufferName(requestId)
     await this.runner.writeStdin('tmux', ['load-buffer', '-b', name, '-'], text, { timeout: 2_500 })
     try {
-      const rechecked = await this.inspect(session)
-      if (!sameIdentity(rechecked, expectedIdentity)) {
-        throw new Error('The AI CLI process changed before the message could be delivered.')
-      }
-      // Keep paste + submit in one tmux invocation. A second invocation would
-      // create a larger race window in which the pane could return to a shell
-      // after receiving attacker-controlled text but before receiving Enter.
-      // Every interpolated token below is validated before it reaches tmux's
-      // command parser; no shell is involved.
+      let rechecked = await this.preparePaneForInput(session, expectedIdentity, 'before the message could be delivered')
+      // Deliver one bracketed-paste event first. Keep LF bytes intact so a
+      // multiline prompt is never converted into a series of carriage-return
+      // submissions by tmux. No shell or command parser sees the message.
       await this.runner.exec('tmux', [
-        // Let an AI TUI that requested bracketed paste receive the message as
-        // one atomic paste event before Enter. Without -p, fast UTF-8 input and
-        // the immediately following Enter may be processed as an unfinished
-        // series of ordinary key events by full-screen terminal UIs.
-        'paste-buffer', '-p', '-b', name, '-t', actual.paneId, '-d',
-        ';',
-        'send-keys', '-t', actual.paneId, 'Enter',
+        'paste-buffer', '-p', '-r', '-b', name, '-t', rechecked.paneId, '-d',
       ], { timeout: 2_500 })
+
+      // Codex, Claude, and especially terminal UIs implemented on an async UI
+      // loop may receive Paste and Enter in the same input batch. In that case
+      // Enter observes the old editor state: text appears, but the turn is not
+      // submitted until the user's next message supplies another Enter. Give
+      // the editor one bounded local settling interval, then re-prove the exact
+      // foreground process before sending the submit key separately.
+      await this.runner.delay(pasteSettleMilliseconds(text))
+      rechecked = await this.preparePaneForInput(session, expectedIdentity, 'between paste and submit')
+      await this.runner.exec('tmux', ['send-keys', '-t', rechecked.paneId, 'Enter'], { timeout: 1_500 })
+      await this.runner.delay(SUBMIT_SETTLE_MS)
       const delivered = await this.inspect(session)
       if (!sameIdentity(delivered, expectedIdentity)) {
         throw new Error('The AI CLI process changed while the message was submitted.')
       }
-      return { ok: true, action: 'message-delivered', message: 'The message was delivered to the verified AI CLI pane.' }
+      if (delivered.paneInputOff || delivered.paneInMode) {
+        throw new Error('The verified tmux pane stopped accepting normal input while the message was submitted.')
+      }
+      return {
+        ok: true,
+        action: 'message-delivered',
+        message: 'The message and a separately ordered submit key were delivered to the verified AI CLI pane.',
+      }
     } finally {
       await this.runner.exec('tmux', ['delete-buffer', '-b', name], { timeout: 1_500 }).catch(() => undefined)
     }
@@ -220,6 +432,22 @@ export class TmuxControlAdapter {
     }
     await this.runner.exec('tmux', ['send-keys', '-t', actual.paneId, 'C-c'], { timeout: 1_500 })
     return { ok: true, action: 'interrupted', message: 'Interrupt was sent to the verified AI CLI pane.' }
+  }
+
+  async sendKey(
+    session: string,
+    expectedIdentity: TmuxProcessIdentity,
+    key: RemoteTerminalKey,
+  ): Promise<ActionResult> {
+    const actual = await this.preparePaneForInput(session, expectedIdentity, 'before the key could be delivered')
+    await this.runner.exec('tmux', [
+      'send-keys', '-H', '-t', actual.paneId, terminalKeyHex(key),
+    ], { timeout: 1_500 })
+    const rechecked = await this.inspect(session)
+    if (!sameIdentity(rechecked, expectedIdentity)) {
+      throw new Error('The AI CLI process changed while the key was delivered.')
+    }
+    return { ok: true, action: 'key-delivered', message: 'The key was sent to the verified AI CLI pane.' }
   }
 
   async toggleHistory(session: string, expectedIdentity: TmuxProcessIdentity): Promise<ActionResult> {

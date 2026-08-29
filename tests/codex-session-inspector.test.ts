@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -149,5 +149,132 @@ describe('Codex session inspection', () => {
     await rm(path.join(descriptors, '22'))
     await expect(inspector.inspectRuntime({ pid: 812, args: `codex resume ${rootId}` }))
       .resolves.toMatchObject({ threadId: rootId, summary: { firstPrompt: 'Root prompt' } })
+  })
+
+  it('follows validated paginated history_base metadata and rejects cyclic ancestry', async () => {
+    const { procRoot, sessionRoot } = await fixture()
+    const rootId = '019fe14c-e23f-7000-8000-000000000301'
+    const parentId = '019fe14c-e23f-7000-8000-000000000302'
+    const childId = '019fe14c-e23f-7000-8000-000000000303'
+    const rootPath = path.join(sessionRoot, `rollout-${rootId}.jsonl`)
+    const parentPath = path.join(sessionRoot, `rollout-${parentId}.jsonl`)
+    const childPath = path.join(sessionRoot, `rollout-${childId}.jsonl`)
+    const rootPrefix = `${line('session_meta', { id: rootId, history_mode: 'paginated' })}\n`
+    await writeFile(rootPath, rootPrefix + `${line('event_msg', { type: 'agent_message', message: 'later root turn' })}\n`)
+    const parentPrefix = `${line('session_meta', {
+      id: parentId,
+      forked_from_id: rootId,
+      history_mode: 'paginated',
+      history_base: { thread_id: rootId, end_ordinal_exclusive: 1, end_byte_offset: Buffer.byteLength(rootPrefix) },
+    })}\n`
+    await writeFile(parentPath, parentPrefix)
+    await writeFile(childPath, `${line('session_meta', {
+      id: childId,
+      forked_from_id: parentId,
+      history_mode: 'paginated',
+      history_base: { thread_id: parentId, end_ordinal_exclusive: 2, end_byte_offset: Buffer.byteLength(parentPrefix) },
+    })}\n`)
+
+    const inspector = new CodexSessionInspector({
+      procRoot,
+      sessionRoots: [sessionRoot],
+      stateDatabasePath: path.join(sessionRoot, 'missing.sqlite'),
+    })
+    await expect(inspector.historySource(childId)).resolves.toEqual({ segments: [
+      { filePath: rootPath, maxBytes: Buffer.byteLength(rootPrefix) },
+      { filePath: parentPath, maxBytes: Buffer.byteLength(parentPrefix) },
+      { filePath: childPath, maxBytes: null },
+    ] })
+
+    await writeFile(parentPath, `${line('session_meta', {
+      id: parentId,
+      forked_from_id: childId,
+      history_mode: 'paginated',
+      history_base: { thread_id: childId, end_ordinal_exclusive: 2, end_byte_offset: (await stat(childPath)).size },
+    })}\n`)
+    await expect(inspector.historySource(childId)).resolves.toEqual({
+      segments: [{ filePath: childPath, maxBytes: null }],
+    })
+  })
+
+  it('fills card summaries from a bounded fork chain while ignoring injected AGENTS instructions', async () => {
+    const { procRoot, sessionRoot, descriptors } = await fixture()
+    const rootId = '019fe14c-e23f-7000-8000-000000000401'
+    const parentId = '019fe14c-e23f-7000-8000-000000000402'
+    const childId = '019fe14c-e23f-7000-8000-000000000403'
+    const rootPath = path.join(sessionRoot, `rollout-${rootId}.jsonl`)
+    const parentPath = path.join(sessionRoot, `rollout-${parentId}.jsonl`)
+    const childPath = path.join(sessionRoot, `rollout-${childId}.jsonl`)
+    const firstPrompt = '这是用户真正输入的第一条教育研究命令'
+    const latestPrompt = '这是分叉边界之前用户输入的最近一条命令'
+    const latestCompleted = '这是分叉边界之前最近一次完整完成的回复'
+    const injected = '# AGENTS.md instructions for /workspace/project\n<INSTRUCTIONS>\nsynthetic context\n</INSTRUCTIONS>'
+    const rootPrefix = [
+      line('session_meta', {
+        id: rootId,
+        timestamp: '2026-08-08T08:00:00.000Z',
+        cwd: '/workspace/original',
+        history_mode: 'paginated',
+      }),
+      line('response_item', {
+        type: 'message', role: 'user', content: [{ type: 'input_text', input_text: injected }],
+      }),
+      line('response_item', {
+        type: 'message', role: 'user', content: [{ type: 'input_text', input_text: firstPrompt }],
+      }),
+      line('event_msg', { type: 'task_complete', last_agent_message: 'root completion' }),
+    ].join('\n') + '\n'
+    await writeFile(rootPath, rootPrefix + `${line('response_item', {
+      type: 'message', role: 'user', content: [{ type: 'input_text', input_text: 'parent post-fork content must not leak' }],
+    })}\n`)
+
+    const parentPrefix = [
+      line('session_meta', {
+        id: parentId,
+        forked_from_id: rootId,
+        history_mode: 'paginated',
+        history_base: {
+          thread_id: rootId,
+          end_ordinal_exclusive: 4,
+          end_byte_offset: Buffer.byteLength(rootPrefix),
+        },
+      }),
+      line('response_item', {
+        type: 'message', role: 'user', content: [{ type: 'input_text', input_text: latestPrompt }],
+      }),
+      line('event_msg', { type: 'task_complete', last_agent_message: latestCompleted }),
+    ].join('\n') + '\n'
+    await writeFile(parentPath, parentPrefix + `${line('event_msg', {
+      type: 'task_complete', last_agent_message: 'child post-fork completion must not leak',
+    })}\n`)
+    await writeFile(childPath, `${line('session_meta', {
+      id: childId,
+      forked_from_id: parentId,
+      timestamp: '2026-08-08T10:00:00.000Z',
+      cwd: '/workspace/child',
+      history_mode: 'paginated',
+      history_base: {
+        thread_id: parentId,
+        end_ordinal_exclusive: 3,
+        end_byte_offset: Buffer.byteLength(parentPrefix),
+      },
+    })}\n`)
+    await symlink(childPath, path.join(descriptors, '31'))
+
+    const inspector = new CodexSessionInspector({
+      procRoot,
+      sessionRoots: [sessionRoot],
+      stateDatabasePath: path.join(sessionRoot, 'missing.sqlite'),
+    })
+    const expected = {
+      createdAt: '2026-08-08T10:00:00.000Z',
+      workingDirectory: '/workspace/child',
+      firstPrompt,
+      latestPrompt,
+      lastCompletedResponse: latestCompleted,
+      goal: '',
+    }
+    await expect(inspector.inspectSession(childId)).resolves.toMatchObject({ summary: expected })
+    await expect(inspector.inspectRuntime(812)).resolves.toMatchObject({ summary: expected, threadId: childId })
   })
 })

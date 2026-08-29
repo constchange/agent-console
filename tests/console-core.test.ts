@@ -2,10 +2,18 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ConsoleCore } from '../core/console-core'
+import { ConsoleCore, recoveryBindingScanAttempts } from '../core/console-core'
+import type { CoreRemoteComponents } from '../core/remote/core-remote-manager'
+import type { RemoteCoreActions } from '../core/remote/request-router'
 import { resolveCorePaths } from '../core/paths'
 import { createDefaultState, StateStore, stateRevision } from '../core/services/state-store'
-import { CORE_PROTOCOL_VERSION, CORE_RPC_ERROR, type CoreBootstrapResult, type CoreConfigResult } from '../shared/core-protocol'
+import {
+  CORE_PROTOCOL_VERSION,
+  CORE_RPC_ERROR,
+  type CoreBootstrapResult,
+  type CoreConfigResult,
+  type CoreCreatedAgent,
+} from '../shared/core-protocol'
 import type { ConsoleState, CoreHealth } from '../shared/types'
 
 const directories: string[] = []
@@ -23,6 +31,240 @@ afterEach(async () => {
 })
 
 describe('ConsoleCore migration and ownership', () => {
+  it('never performs a long recovery wait for an unchanged existing tmux session', () => {
+    expect(recoveryBindingScanAttempts('exists')).toBe(1)
+    expect(recoveryBindingScanAttempts('recovery-started')).toBe(3)
+    expect(recoveryBindingScanAttempts('restarted')).toBe(3)
+  })
+
+  it('creates only a fixed AI CLI in a new unique tmux session and rejects collisions', async () => {
+    const directory = await temporaryDirectory()
+    const createdSessions: string[] = []
+    const core = new ConsoleCore(directory, '0.6.14', {
+      remote: { environment: {} },
+      commandExists: async (command) => command === 'tmux' || command === 'codex',
+      loginShellCommandExists: async () => false,
+      sessions: {
+        listTmuxSessionNames: async () => new Set(['release-review']),
+        createNewTmuxSession: async (agent, options) => {
+          options?.beforeCreate?.()
+          createdSessions.push(agent.tmuxSession)
+          return { ok: true, action: 'created', message: 'Started.' }
+        },
+        ensureTmuxSession: async () => ({ ok: true, action: 'exists', message: 'Running.' }),
+      },
+    })
+    await core.start()
+    try {
+      const bootstrap = await core.handle('core.bootstrap', undefined, context) as CoreBootstrapResult
+      const project = bootstrap.state.projects[0]
+      const initialAgentCount = bootstrap.state.agents.length
+      const created = await core.handle('agent.create', {
+        expectedRevision: bootstrap.stateRevision,
+        input: {
+          projectId: project.id,
+          name: 'Release Review',
+          cli: 'codex',
+          tmuxSession: '',
+          cwd: directory,
+          goal: 'Verify the release',
+          note: 'Created by the isolated Core test',
+          autoStart: true,
+        },
+      }, context) as CoreCreatedAgent
+
+      expect(createdSessions).toEqual(['release-review-2'])
+      expect(created.agent).toMatchObject({
+        projectId: project.id,
+        name: 'Release Review',
+        kind: 'codex',
+        command: 'codex',
+        tmuxSession: 'release-review-2',
+        cwd: directory,
+        autoStart: true,
+      })
+      expect(created.state.agents).toContainEqual(created.agent)
+      expect(created.mobileAccessGranted).toBe(true)
+
+      await expect(core.handle('agent.create', {
+        expectedRevision: created.stateRevision,
+        input: {
+          projectId: project.id,
+          name: 'Unsafe collision',
+          cli: 'codex',
+          tmuxSession: 'release-review',
+          cwd: directory,
+          goal: '',
+          note: '',
+          autoStart: true,
+        },
+      }, context)).rejects.toMatchObject({ code: CORE_RPC_ERROR.CONFLICT })
+      expect(createdSessions).toEqual(['release-review-2'])
+
+      await expect(core.handle('agent.create', {
+        expectedRevision: created.stateRevision,
+        input: {
+          projectId: project.id,
+          name: 'Arbitrary command attempt',
+          cli: 'bash',
+          tmuxSession: '',
+          cwd: directory,
+          goal: '',
+          note: '',
+          autoStart: true,
+        },
+      }, context)).rejects.toMatchObject({ code: CORE_RPC_ERROR.INVALID_PARAMS })
+      expect((await core.handle('config.get', undefined, context) as CoreConfigResult).state.agents)
+        .toHaveLength(initialAgentCount + 1)
+    } finally {
+      await core.stop()
+    }
+  })
+
+  it('verifies and launches an explicitly requested provider UUID when creating an Agent', async () => {
+    const directory = await temporaryDirectory()
+    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    let launchBinding: { agentId: string; provider: string; sessionId: string } | null = null
+    const core = new ConsoleCore(directory, '0.6.25', {
+      remote: { environment: {} },
+      commandExists: async (command) => command === 'tmux' || command === 'codex',
+      loginShellCommandExists: async () => false,
+      sessionRecovery: {
+        resolve: async () => null,
+        resolveExact: async (provider, requested) => provider === 'codex' && requested === sessionId
+          ? { provider, sessionId: requested, matchedBy: 'local-history' }
+          : null,
+      },
+      sessions: {
+        listTmuxSessionNames: async () => new Set(),
+        createNewTmuxSession: async (_agent, options) => {
+          launchBinding = options?.recoveryBinding ?? null
+          options?.beforeCreate?.()
+          return { ok: true, action: 'recovery-started', message: 'Resuming.' }
+        },
+        ensureTmuxSession: async () => ({ ok: true, action: 'exists', message: 'Running.' }),
+      },
+    })
+    await core.start()
+    try {
+      const bootstrap = await core.handle('core.bootstrap', undefined, context) as CoreBootstrapResult
+      const created = await core.handle('agent.create', {
+        input: {
+          projectId: bootstrap.state.projects[0].id,
+          name: 'Restored lesson',
+          cli: 'codex',
+          tmuxSession: 'restored-lesson',
+          cwd: directory,
+          goal: '',
+          note: '',
+          recoverySessionId: sessionId,
+          autoStart: true,
+        },
+      }, context) as CoreCreatedAgent
+      expect(created.preparation.action).toBe('recovery-started')
+      expect(launchBinding).toEqual({
+        agentId: created.agent.id,
+        provider: 'codex',
+        sessionId,
+        observedAt: expect.any(String),
+      })
+    } finally {
+      await core.stop()
+    }
+  })
+
+  it('persists remote name edits and removes only the Agent record without touching its tmux session', async () => {
+    const directory = await temporaryDirectory()
+    let actions: RemoteCoreActions | null = null
+    const controlStatus = {
+      auth: {
+        phase: 'signed_in',
+        userId: '33333333-3333-4333-8333-333333333333',
+        email: 'owner@example.test',
+        emailConfirmed: true,
+        sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        remoteAllowed: true,
+        message: 'Signed in.',
+      },
+      workstation: null,
+      devices: [],
+      pendingPairings: [],
+    }
+    const components = {
+      control: {
+        initialize: async () => controlStatus,
+        status: () => controlStatus,
+        subscribe: () => () => undefined,
+      },
+      router: {
+        handle: async () => ({ status: 404, body: {} }),
+        openStream: async () => ({ streamId: 'unused', expiresAt: new Date().toISOString() }),
+        pollStream: async () => ({ closed: true, currentSeq: 0, events: [] }),
+        closeStream: () => false,
+        closeConnectionStreams: () => undefined,
+        close: () => undefined,
+      },
+      hasPendingAgentSync: () => false,
+      close: async () => undefined,
+    } as unknown as CoreRemoteComponents
+    const core = new ConsoleCore(directory, '0.6.23', {
+      remote: {
+        environment: {
+          AGENT_CONSOLE_REMOTE_ARMED: '1',
+          AGENT_CONSOLE_SUPABASE_URL: 'https://project.supabase.co',
+          AGENT_CONSOLE_SUPABASE_PUBLISHABLE_KEY: `sb_publishable_${'a'.repeat(32)}`,
+          AGENT_CONSOLE_PUBLIC_BASE_URL: 'https://remote.example.test',
+          AGENT_CONSOLE_GATEWAY_LOCAL_HOST: '127.0.0.1',
+          AGENT_CONSOLE_GATEWAY_LOCAL_PORT: '43127',
+        },
+        componentFactory: (input) => {
+          actions = input.actions
+          return components
+        },
+      },
+      sessions: {
+        listTmuxSessionNames: async () => { throw new Error('must not inspect tmux') },
+        createNewTmuxSession: async () => { throw new Error('must not create tmux') },
+        ensureTmuxSession: async () => { throw new Error('must not focus or stop tmux') },
+      },
+    })
+    await core.start()
+    try {
+      const bootstrap = await core.handle('core.bootstrap', undefined, context) as CoreBootstrapResult
+      const original = bootstrap.state.agents[0]
+      expect(actions).not.toBeNull()
+      let guards = 0
+      const updated = await actions!.updateAgent(original.id, {
+        name: 'Phone Reviewer',
+        displayName: 'Reviewer terminal title',
+      }, () => { guards += 1 })
+      expect(updated).toEqual({
+        agentId: original.id,
+        name: 'Phone Reviewer',
+        displayName: 'Reviewer terminal title',
+      })
+      const afterUpdate = await core.handle('config.get', undefined, context) as CoreConfigResult
+      expect(afterUpdate.state.agents.find((agent) => agent.id === original.id)).toMatchObject({
+        name: 'Phone Reviewer',
+        terminalTitle: 'Reviewer terminal title',
+        tmuxSession: original.tmuxSession,
+      })
+
+      const removed = await actions!.removeAgent(original.id, () => { guards += 1 })
+      expect(removed).toEqual({
+        agentId: original.id,
+        name: 'Phone Reviewer',
+        removed: true,
+        processPreserved: true,
+      })
+      const afterRemove = await core.handle('config.get', undefined, context) as CoreConfigResult
+      expect(afterRemove.state.agents.some((agent) => agent.id === original.id)).toBe(false)
+      expect(guards).toBe(2)
+    } finally {
+      await core.stop()
+    }
+  })
+
   it('preserves the existing v0.3 state, creates a one-time checkpoint and rejects stale writers', async () => {
     const directory = await temporaryDirectory()
     const existing = createDefaultState()

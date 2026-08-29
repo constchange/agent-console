@@ -288,7 +288,7 @@ export function Sidebar({
                                   <GripVertical className="tree-grip" size={11} aria-hidden="true" />
                                   <span className="tree-agent__line" style={{ background: project.color }} />
                                   <span className="tree-agent__status" style={{ background: meta.color }} />
-                                  <ProviderLogo kind={agent.kind} variant="tree" />
+                                  <ProviderLogo kind={agent.kind} command={agent.command} variant="tree" />
                                   <button onClick={() => onOpenAgent(agent.id)} title={t('Focus and center {{name}}', { name: agent.name })}>{agent.name}</button>
                                   <small>{t(meta.label)}</small>
                                   <button className="tree-action" onClick={() => onEditAgent(agent)} title={t('Edit agent')}>

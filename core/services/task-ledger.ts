@@ -18,6 +18,7 @@ import type {
 } from '../../shared/remote-protocol'
 
 const SCHEMA_VERSION = 3
+const REMOTE_COMPLETION_SEMANTICS_VERSION = '2'
 const MAX_REPLAY_EVENTS = 1_000
 const MAX_STORED_EVENTS = 10_000
 const MAX_LIVE_REQUEST_RECEIPTS_PER_DEVICE = 4_096
@@ -376,6 +377,7 @@ export class TaskLedger {
       PRAGMA busy_timeout = 5000;
     `)
     this.initializeSchema()
+    this.ensureRemoteCompletionSemantics()
     this.recoverClaimedRequests()
     if (databasePath !== ':memory:') chmodSync(databasePath, 0o600)
   }
@@ -1222,6 +1224,31 @@ export class TaskLedger {
       "SELECT value FROM schema_meta WHERE key = 'schema_version'",
     ).get() as unknown as { value: string } | undefined
     return Number(row?.value ?? 0)
+  }
+
+  /**
+   * Version 2 is the first projection that preserves provider-owned turn
+   * completion instead of degrading it to idle/unknown. Rotate the public
+   * event stream exactly once so already-finished turns become a silent mobile
+   * baseline after upgrade rather than a burst of historical reply alerts.
+   * This is deliberately a schema_meta feature marker, not a schema bump, so
+   * the private ledger remains readable by the previous Core during rollback.
+   */
+  private ensureRemoteCompletionSemantics(): void {
+    const row = this.database.prepare(
+      "SELECT value FROM schema_meta WHERE key = 'remote_completion_semantics_version'",
+    ).get() as unknown as { value: string } | undefined
+    if (row?.value === REMOTE_COMPLETION_SEMANTICS_VERSION) return
+    this.transaction(() => {
+      this.database.prepare(`
+        INSERT INTO schema_meta (key, value) VALUES ('remote_event_stream_id', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(randomUUID())
+      this.database.prepare(`
+        INSERT INTO schema_meta (key, value) VALUES ('remote_completion_semantics_version', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(REMOTE_COMPLETION_SEMANTICS_VERSION)
+    })
   }
 
   private recoverClaimedRequests(): void {

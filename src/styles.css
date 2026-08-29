@@ -2171,6 +2171,20 @@ button:disabled {
 .toggle-row strong { color: #aab5c3; font-size: 8px; }
 .toggle-row small { margin-top: 3px; color: #566273; font-size: 7px; font-weight: 450; }
 
+.form-error {
+  display: flex;
+  align-items: center;
+  margin: 12px 20px 0;
+  padding: 9px 11px;
+  border: 1px solid rgba(255, 101, 119, .3);
+  border-radius: 6px;
+  background: rgba(255, 101, 119, .07);
+  color: #ef8793;
+  font-size: 8px;
+  line-height: 1.4;
+  gap: 7px;
+}
+
 .editor-actions {
   position: sticky;
   bottom: 0;

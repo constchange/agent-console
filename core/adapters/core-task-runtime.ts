@@ -24,8 +24,8 @@ export interface StructuredCodexControl {
 }
 
 export interface CoreTaskRuntimeDependencies {
-  tmuxControl: Pick<TmuxControlAdapter, 'inspect' | 'sendMessage' | 'interrupt' | 'toggleHistory' | 'captureSafeOutput'>
-  directTerminal: Pick<DirectTerminalControlAdapter, 'inspect' | 'sendMessage' | 'interrupt' | 'toggleHistory' | 'captureSafeOutput'>
+  tmuxControl: Pick<TmuxControlAdapter, 'inspect' | 'sendMessage' | 'sendKey' | 'interrupt' | 'toggleHistory' | 'captureSafeOutput'>
+  directTerminal: Pick<DirectTerminalControlAdapter, 'inspect' | 'sendMessage' | 'sendKey' | 'interrupt' | 'toggleHistory' | 'captureSafeOutput'>
   createStructuredCodex(callbacks: CodexAppServerCallbacks): StructuredCodexControl
 }
 
@@ -52,6 +52,8 @@ function sameIdentity(left: TmuxProcessIdentity, right: TmuxProcessIdentity): bo
     && left.foregroundPid === right.foregroundPid
     && left.foregroundStartTime === right.foregroundStartTime
     && left.command === right.command
+    && left.commandLineHash === right.commandLineHash
+    && left.kind === right.kind
 }
 
 function structuredStatus(status: CodexAdapterEvent['status']): CoreTaskRecord['status'] {
@@ -127,6 +129,14 @@ export class CoreTaskRuntime {
             `${task.id}-${Date.now()}`,
           )).ok }
         },
+        key: async ({ task, key }) => {
+          const binding = await this.requireCurrentTmuxBinding(task)
+          return { ok: (await this.dependencies.tmuxControl.sendKey(
+            binding.session,
+            binding.identity,
+            key,
+          )).ok }
+        },
         interrupt: async ({ task }) => {
           const binding = await this.requireCurrentTmuxBinding(task)
           return { ok: (await this.dependencies.tmuxControl.interrupt(binding.session, binding.identity)).ok }
@@ -144,6 +154,7 @@ export class CoreTaskRuntime {
         interrupt: async ({ task }) => this.withStructuredRemoteAction(task.id, async () => ({
           ok: (await this.structured.interrupt(task.id)).ok,
         })),
+        key: async () => ({ ok: false }),
         toggleHistory: async () => ({ ok: false }),
         decideApproval: async ({ task, approvalId, decision }) => this.withStructuredRemoteAction(task.id, async () => ({
           ok: this.structured.decideApproval(task.id, approvalId, decision).ok,
@@ -153,6 +164,10 @@ export class CoreTaskRuntime {
         message: async ({ task, message }) => {
           const { agent, binding } = this.requireDirectTerminalBinding(task)
           return { ok: (await this.dependencies.directTerminal.sendMessage(agent, binding.identity, message)).ok }
+        },
+        key: async ({ task, key }) => {
+          const { agent, binding } = this.requireDirectTerminalBinding(task)
+          return { ok: (await this.dependencies.directTerminal.sendKey(agent, binding.identity, key)).ok }
         },
         interrupt: async ({ task }) => {
           const { agent, binding } = this.requireDirectTerminalBinding(task)
@@ -194,7 +209,7 @@ export class CoreTaskRuntime {
       if (!['codex', 'claude', 'antigravity'].includes(agent.kind)) return
       if (agent.tmuxSession) {
         try {
-          identities.set(agent.id, await this.dependencies.tmuxControl.inspect(agent.tmuxSession))
+          identities.set(agent.id, await this.dependencies.tmuxControl.inspect(agent.tmuxSession, agent.kind))
         } catch {
           // A missing, multi-pane, dead, shell, or ambiguous tmux target may
           // still be eligible for the exact direct-terminal compatibility path.
@@ -380,6 +395,8 @@ export class CoreTaskRuntime {
       columns: Math.max(1, Math.min(240, ...lines.map((line) => Array.from(line).length))),
       rows: Math.max(1, Math.min(80, lines.length)),
       content,
+      taskStatus: task.status,
+      taskVersion: task.version,
     }
   }
 

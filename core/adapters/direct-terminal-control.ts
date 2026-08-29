@@ -4,12 +4,16 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { ActionResult, RuntimeAgent } from '../../shared/types'
+import type { RemoteTerminalKey } from '../../shared/remote-protocol'
 import { isAiCliKind } from '../../shared/types'
 import { classifyProcess } from '../services/classification'
 
 const execFileAsync = promisify(execFile)
 const MAX_REMOTE_MESSAGE_BYTES = 8 * 1024
 const MAX_FRAME_BYTES = 16 * 1024
+const MIN_TYPE_SETTLE_MS = 220
+const MAX_TYPE_SETTLE_MS = 600
+const SUBMIT_SETTLE_MS = 80
 
 export interface DirectTerminalIdentity {
   pid: number
@@ -79,6 +83,32 @@ function safeMessage(value: string): string {
   return text
 }
 
+function typeSettleMilliseconds(text: string): number {
+  return Math.min(
+    MAX_TYPE_SETTLE_MS,
+    MIN_TYPE_SETTLE_MS + Math.ceil(Buffer.byteLength(text, 'utf8') / 24),
+  )
+}
+
+function xdotoolKey(key: RemoteTerminalKey): string {
+  if (key === 'tab') return 'Tab'
+  if (key === 'enter') return 'Return'
+  if (key === 'escape') return 'Escape'
+  const character = key.slice('ctrl:'.length)
+  const names: Record<string, string> = {
+    '@': 'at',
+    '[': 'bracketleft',
+    '\\': 'backslash',
+    ']': 'bracketright',
+    '^': 'asciicircum',
+    '_': 'underscore',
+    '?': 'question',
+  }
+  if (/^[a-z]$/.test(character)) return `ctrl+${character}`
+  if (names[character]) return `ctrl+${names[character]}`
+  throw new Error('The terminal key is invalid.')
+}
+
 function cleanFrameText(value: string, maxCharacters: number): string {
   return Array.from(value
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
@@ -144,8 +174,9 @@ export function sameDirectTerminalIdentity(
 /**
  * Compatibility control for an AI CLI attached directly to an X11 terminal.
  * A fresh, random OSC title proves the exact PTY-to-window association before
- * every effect. xdotool receives argv directly (never through a shell), and a
- * message plus its final newline is emitted in one invocation.
+ * every effect. xdotool receives argv directly (never through a shell). Text
+ * and Return are deliberately ordered as separate events so an asynchronous
+ * terminal UI can commit the edited text before it handles submission.
  */
 export class DirectTerminalControlAdapter {
   private readonly cachedIdentities = new Map<string, DirectTerminalIdentity>()
@@ -189,16 +220,30 @@ export class DirectTerminalControlAdapter {
     this.cachedIdentities.set(agent.id, actual)
     await this.runner.exec('xdotool', [
       'windowactivate', '--sync', actual.windowId,
-      'type', '--window', actual.windowId, '--clearmodifiers', '--delay', '0', '--', `${text}\n`,
+      'type', '--window', actual.windowId, '--clearmodifiers', '--delay', '0', '--', text,
     ], { timeout: 5_000, maxBuffer: 64_000 })
-    const rechecked = await this.inspectProcess(agent)
-    if (!processIdentityMatches(rechecked, expected)) {
-      throw new Error('The direct AI CLI process changed while the message was delivered.')
+    await this.runner.delay(typeSettleMilliseconds(text))
+
+    const recheckedProcess = await this.inspectProcess(agent)
+    if (!processIdentityMatches(recheckedProcess, expected)) {
+      throw new Error('The direct AI CLI process changed between text input and submission.')
+    }
+    const recheckedWindow = await this.findExactWindow(agent.id, recheckedProcess)
+    if (recheckedWindow !== expected.windowId) {
+      throw new Error('The direct AI CLI terminal window changed between text input and submission.')
+    }
+    await this.runner.exec('xdotool', [
+      'key', '--window', recheckedWindow, '--clearmodifiers', 'Return',
+    ], { timeout: 3_000, maxBuffer: 64_000 })
+    await this.runner.delay(SUBMIT_SETTLE_MS)
+    const delivered = await this.inspectProcess(agent)
+    if (!processIdentityMatches(delivered, expected)) {
+      throw new Error('The direct AI CLI process changed while the message was submitted.')
     }
     return {
       ok: true,
       action: 'message-delivered',
-      message: 'The message was delivered to the verified direct AI CLI terminal.',
+      message: 'The message and a separately ordered submit key were delivered to the verified direct AI CLI terminal.',
     }
   }
 
@@ -224,6 +269,34 @@ export class DirectTerminalControlAdapter {
       throw new Error('The direct AI CLI process changed while interrupt was delivered.')
     }
     return { ok: true, action: 'interrupted', message: 'Interrupt was sent to the verified direct AI CLI terminal.' }
+  }
+
+  async sendKey(
+    agent: RuntimeAgent,
+    expected: DirectTerminalIdentity,
+    key: RemoteTerminalKey,
+  ): Promise<ActionResult> {
+    const processIdentity = await this.inspectProcess(agent)
+    if (!processIdentityMatches(processIdentity, expected)) {
+      throw new Error('The direct AI CLI process changed; terminal key input was refused.')
+    }
+    const actual = {
+      ...processIdentity,
+      windowId: await this.findExactWindow(agent.id, processIdentity),
+    }
+    if (!sameDirectTerminalIdentity(actual, expected)) {
+      throw new Error('The direct AI CLI process or terminal window changed; terminal key input was refused.')
+    }
+    this.cachedIdentities.set(agent.id, actual)
+    await this.runner.exec('xdotool', [
+      'windowactivate', '--sync', actual.windowId,
+      'key', '--window', actual.windowId, '--clearmodifiers', xdotoolKey(key),
+    ], { timeout: 3_000, maxBuffer: 64_000 })
+    const rechecked = await this.inspectProcess(agent)
+    if (!processIdentityMatches(rechecked, expected)) {
+      throw new Error('The direct AI CLI process changed while the terminal key was delivered.')
+    }
+    return { ok: true, action: 'key-delivered', message: 'The key was sent to the verified direct AI CLI terminal.' }
   }
 
   async toggleHistory(agent: RuntimeAgent, expected: DirectTerminalIdentity): Promise<ActionResult> {

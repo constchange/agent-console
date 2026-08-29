@@ -151,6 +151,66 @@ async function findFile(directory, filename) {
   return null
 }
 
+async function assertApplicationTreeReadable(directory, packageKind, checkDirectory = true) {
+  if (checkDirectory) {
+    const rootStat = await fs.stat(directory)
+    invariant((rootStat.mode & 0o005) === 0o005, `${packageKind} directory is not world-readable/searchable: ${directory}`)
+  }
+  const entries = await fs.readdir(directory, { withFileTypes: true })
+  for (const entry of entries) {
+    const candidate = path.join(directory, entry.name)
+    if (entry.isSymbolicLink()) continue
+    const stat = await fs.stat(candidate)
+    if (entry.isDirectory()) {
+      invariant((stat.mode & 0o005) === 0o005, `${packageKind} directory is not world-readable/searchable: ${candidate}`)
+      await assertApplicationTreeReadable(candidate, packageKind)
+    } else if (entry.isFile()) {
+      // electron-builder creates this deb-only installer input as 0600 in its
+      // private temp directory, then copies it verbatim. It is consumed only
+      // by the root package hook and is not read by Electron, Core, Gateway,
+      // or the user service. Keep the exception exact and owner-readable.
+      if (packageKind === 'deb application' && entry.name === 'apparmor-profile') {
+        invariant((stat.mode & 0o400) === 0o400, 'deb AppArmor installer profile is not owner-readable')
+        continue
+      }
+      invariant((stat.mode & 0o004) === 0o004, `${packageKind} file is not world-readable: ${candidate}`)
+    }
+  }
+}
+
+async function assertAppImageArchiveReadable(imagePath) {
+  const offsetResult = await execFileAsync(imagePath, ['--appimage-offset'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    maxBuffer: 100_000,
+  })
+  const offset = offsetResult.stdout.trim()
+  invariant(/^\d+$/u.test(offset), 'AppImage did not report a valid SquashFS offset')
+  const listing = await execFileAsync('unsquashfs', ['-o', offset, '-ll', imagePath], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    maxBuffer: 40_000_000,
+  })
+  const entries = listing.stdout.split('\n').flatMap((line) => {
+    const match = /^([dl-][rwxStTs-]{9})\s+\S+\s+\d+\s+\S+\s+\S+\s+(squashfs-root(?:\/.*)?)$/u.exec(line.trim())
+    return match ? [{ mode: match[1], path: match[2] }] : []
+  })
+  invariant(entries.length > 10, 'AppImage SquashFS permission listing was unexpectedly empty')
+  invariant(entries.some((entry) => entry.path === 'squashfs-root/resources/app.asar'), 'AppImage permission listing is missing app.asar')
+  for (const entry of entries) {
+    if (entry.mode.startsWith('l')) continue
+    if (entry.mode.startsWith('d')) {
+      invariant(entry.mode[7] === 'r' && /[xt]/u.test(entry.mode[9]),
+        `AppImage directory is not world-readable/searchable: ${entry.path}`)
+      continue
+    }
+    invariant(entry.mode[7] === 'r', `AppImage file is not world-readable: ${entry.path}`)
+    if (/[xs]/u.test(entry.mode[3])) {
+      invariant(/[xt]/u.test(entry.mode[9]), `AppImage executable is not world-executable: ${entry.path}`)
+    }
+  }
+}
+
 function assertAsarContents(archivePath, packageKind) {
   const entries = new Set(asar.listPackage(archivePath).map((entry) => entry.replace(/^\//, '')))
   for (const required of [
@@ -934,6 +994,32 @@ async function verifyCoreExecutable(executable, label, fixtureName, extraEnviron
       denied.status === 403 && deniedBody?.error?.code === 'REMOTE_DISABLED',
       `${label} packaged Gateway did not fail an unauthenticated signed candidate safely`,
     )
+    const modernHistoryDenied = await fetch(
+      `http://127.0.0.1:${gatewayPort}/v1/agents/agent-1/history?limit=12&direction=forward&filter=user&cursor=0`,
+      {
+        headers: invalidSignedHeaders(),
+        redirect: 'error',
+        signal: AbortSignal.timeout(5_000),
+      },
+    )
+    const modernHistoryDeniedBody = await modernHistoryDenied.json()
+    invariant(
+      modernHistoryDenied.status === 403 && modernHistoryDeniedBody?.error?.code === 'REMOTE_DISABLED',
+      `${label} packaged Gateway did not recognize the modern bounded History route`,
+    )
+    const malformedHistory = await fetch(
+      `http://127.0.0.1:${gatewayPort}/v1/agents/agent-1/history?direction=sideways&filter=user`,
+      {
+        headers: invalidSignedHeaders(),
+        redirect: 'error',
+        signal: AbortSignal.timeout(5_000),
+      },
+    )
+    const malformedHistoryBody = await malformedHistory.json()
+    invariant(
+      malformedHistory.status === 404 && malformedHistoryBody?.error?.code === 'NOT_FOUND',
+      `${label} packaged Gateway accepted a malformed History query`,
+    )
     const malformedSignature = await fetch(`http://127.0.0.1:${gatewayPort}/v1/dashboard`, {
       headers: { ...invalidSignedHeaders(), 'x-ac-signature': 'not-base64url!' },
       redirect: 'error',
@@ -1174,12 +1260,21 @@ async function verifyPackages() {
   await fs.mkdir(debExtraction)
   await fs.mkdir(debControl)
   checkpoint('extracting AppImage')
-  await execFileAsync(appImage, ['--appimage-extract'], {
-    cwd: appImageExtraction,
-    maxBuffer: 20_000_000,
-    timeout: 120_000,
-    killSignal: 'SIGKILL',
-  })
+  // AppImage's extraction helper applies the caller's umask while recreating
+  // SquashFS entries. Normalize only the verifier child process to the usual
+  // read/execute mask so the resulting modes reflect what the mounted image
+  // contains even when the release itself is being tested under umask 0077.
+  const verifierUmask = process.umask(0o022)
+  try {
+    await execFileAsync(appImage, ['--appimage-extract'], {
+      cwd: appImageExtraction,
+      maxBuffer: 20_000_000,
+      timeout: 120_000,
+      killSignal: 'SIGKILL',
+    })
+  } finally {
+    process.umask(verifierUmask)
+  }
   checkpoint('extracting deb')
   await execFileAsync('dpkg-deb', ['--extract', deb, debExtraction], {
     maxBuffer: 20_000_000,
@@ -1200,6 +1295,12 @@ async function verifyPackages() {
   const debAsar = await findFile(debExtraction, 'app.asar')
   invariant(appImageAsar, 'AppImage does not contain app.asar')
   invariant(debAsar, 'deb does not contain app.asar')
+  // AppImage's extraction helper intentionally creates extracted directories
+  // with owner-only permissions, independently of the modes recorded in the
+  // mounted SquashFS image. Inspect the archive metadata directly instead.
+  await assertAppImageArchiveReadable(appImage)
+  const debApplicationRoot = path.dirname(path.dirname(debAsar))
+  await assertApplicationTreeReadable(debApplicationRoot, 'deb application')
   assertAsarContents(appImageAsar, 'AppImage')
   assertAsarContents(debAsar, 'deb')
   await assertRemoteResources(appImageAsar, 'AppImage')

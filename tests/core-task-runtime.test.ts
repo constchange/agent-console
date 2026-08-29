@@ -113,7 +113,8 @@ function fixture() {
   const ledger = new TaskLedger(':memory:')
   let identity: TmuxProcessIdentity = {
     session: 'codex-main', paneId: '%1', panePid: 700,
-    foregroundPid: 900, foregroundStartTime: '100', command: 'codex',
+    foregroundPid: 900, foregroundStartTime: '100', command: 'codex', commandLineHash: 'hash-codex', kind: 'codex',
+    paneInMode: false, paneInputOff: false,
   }
   let structured!: FakeStructured
   let directIdentity: DirectTerminalIdentity = {
@@ -126,15 +127,18 @@ function fixture() {
     windowId: '0xabc',
   }
   const sendMessage = vi.fn(async () => ({ ok: true, action: 'message', message: 'ok' }))
+  const sendKey = vi.fn(async () => ({ ok: true, action: 'key', message: 'ok' }))
   const interrupt = vi.fn(async () => ({ ok: true, action: 'interrupt', message: 'ok' }))
   const toggleHistory = vi.fn(async () => ({ ok: true, action: 'history-toggled', message: 'ok' }))
   const sendDirectMessage = vi.fn(async () => ({ ok: true, action: 'message', message: 'ok' }))
+  const sendDirectKey = vi.fn(async () => ({ ok: true, action: 'key', message: 'ok' }))
   const interruptDirect = vi.fn(async () => ({ ok: true, action: 'interrupt', message: 'ok' }))
   const toggleDirectHistory = vi.fn(async () => ({ ok: true, action: 'history-toggled', message: 'ok' }))
   const dependencies: CoreTaskRuntimeDependencies = {
     tmuxControl: {
       inspect: vi.fn(async () => ({ ...identity })),
       sendMessage,
+      sendKey,
       interrupt,
       toggleHistory,
       captureSafeOutput: vi.fn(async () => 'line one\nline two'),
@@ -142,6 +146,7 @@ function fixture() {
     directTerminal: {
       inspect: vi.fn(async () => ({ ...directIdentity })),
       sendMessage: sendDirectMessage,
+      sendKey: sendDirectKey,
       interrupt: interruptDirect,
       toggleHistory: toggleDirectHistory,
       captureSafeOutput: vi.fn(async () => 'verified direct terminal\nstatus: running'),
@@ -164,9 +169,11 @@ function fixture() {
     remote,
     desktop,
     sendMessage,
+    sendKey,
     interrupt,
     toggleHistory,
     sendDirectMessage,
+    sendDirectKey,
     interruptDirect,
     toggleDirectHistory,
     replaceProcess: () => { identity = { ...identity, foregroundPid: 901, foregroundStartTime: '101' } },
@@ -206,8 +213,10 @@ describe('CoreTaskRuntime', () => {
       agentId: 'agent-1', taskId: task.id, sequence: 1, content: 'line one\nline two',
     })
     await expect(adapters['tmux-compatibility']!.message({ task, message: 'Continue.' })).resolves.toEqual({ ok: true })
+    await expect(adapters['tmux-compatibility']!.key({ task, key: 'escape' })).resolves.toEqual({ ok: true })
     await expect(adapters['tmux-compatibility']!.toggleHistory({ task })).resolves.toEqual({ ok: true })
     expect(context.sendMessage).toHaveBeenCalled()
+    expect(context.sendKey).toHaveBeenCalledWith('codex-main', expect.objectContaining({ paneId: '%1' }), 'escape')
     expect(context.toggleHistory).toHaveBeenCalledWith('codex-main', expect.objectContaining({ paneId: '%1' }))
     context.ledger.close()
   })
@@ -236,6 +245,12 @@ describe('CoreTaskRuntime', () => {
       '继续处理。',
     )
     await expect(context.runtime.actionAdapters()['process-monitor']!.toggleHistory({ task })).resolves.toEqual({ ok: true })
+    await expect(context.runtime.actionAdapters()['process-monitor']!.key({ task, key: 'ctrl:r' })).resolves.toEqual({ ok: true })
+    expect(context.sendDirectKey).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'agent-1' }),
+      expect.objectContaining({ windowId: '0xabc' }),
+      'ctrl:r',
+    )
     expect(context.toggleDirectHistory).toHaveBeenCalled()
     context.ledger.close()
   })

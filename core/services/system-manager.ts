@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import os from 'node:os'
+import path from 'node:path'
 import { promisify } from 'node:util'
 import type { SystemCapabilities, TerminalApp } from '../../shared/types'
 
@@ -16,6 +17,25 @@ const SUPPORTED_TERMINALS: Exclude<TerminalApp, 'auto'>[] = [
 export async function commandExists(command: string): Promise<boolean> {
   try {
     await execFileAsync('which', [command], { timeout: 1_500 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * AI CLIs installed by a user's shell manager (for example Claude through
+ * nvm) may not be present in systemd's inherited PATH even though the tmux
+ * launch uses a login shell. Keep this check limited to one validated command
+ * token so it cannot become a shell-command surface.
+ */
+export async function loginShellCommandExists(command: string): Promise<boolean> {
+  if (!/^[a-zA-Z0-9_.+-]{1,80}$/.test(command)) return false
+  const shell = process.env.SHELL && path.isAbsolute(process.env.SHELL)
+    ? process.env.SHELL
+    : '/bin/bash'
+  try {
+    await execFileAsync(shell, ['-lc', `command -v -- ${command} >/dev/null 2>&1`], { timeout: 2_500 })
     return true
   } catch {
     return false

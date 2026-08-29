@@ -4,6 +4,7 @@ import type {
   AgentConsoleApi,
   ConsoleState,
   CoreConnectionState,
+  CreateAgentInput,
   RuntimeSnapshot,
   UpdateState,
 } from '../shared/types'
@@ -20,6 +21,7 @@ import type {
 const api: AgentConsoleApi = {
   getBootstrap: () => ipcRenderer.invoke('bootstrap:get'),
   saveState: (state: ConsoleState) => ipcRenderer.invoke('state:save', state),
+  createAgent: (input: CreateAgentInput) => ipcRenderer.invoke('agent:create', input),
   stateBarrier: () => ipcRenderer.invoke('state:barrier'),
   refresh: () => ipcRenderer.invoke('runtime:refresh'),
   focusDiscoveredProcess: (discoveredId: string) => ipcRenderer.invoke('discovery:focus', discoveredId),
@@ -31,6 +33,11 @@ const api: AgentConsoleApi = {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: RuntimeSnapshot) => callback(snapshot)
     ipcRenderer.on('runtime:snapshot', listener)
     return () => ipcRenderer.removeListener('runtime:snapshot', listener)
+  },
+  onStateChanged: (callback: (state: ConsoleState) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: ConsoleState) => callback(state)
+    ipcRenderer.on('state:changed', listener)
+    return () => ipcRenderer.removeListener('state:changed', listener)
   },
   getUpdateState: () => ipcRenderer.invoke('update:get-state'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),

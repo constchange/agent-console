@@ -78,6 +78,10 @@ function validSessionId(value: unknown): string | null {
     : null
 }
 
+function isInside(candidate: string, root: string): boolean {
+  return candidate.startsWith(`${root}${path.sep}`)
+}
+
 async function readHead(filePath: string): Promise<{ text: string; modifiedAt: number } | null> {
   let handle: fs.FileHandle | null = null
   try {
@@ -343,6 +347,85 @@ export class SessionRecoveryResolver {
       sessionId: matches[0].candidate.sessionId,
       matchedBy: 'local-history',
     }
+  }
+
+  /**
+   * Verifies an explicitly supplied provider identifier against provider-owned
+   * local artifacts. This is deliberately separate from fuzzy name matching:
+   * an exact mobile restore must either prove the requested conversation or do
+   * nothing.
+   */
+  async resolveExact(
+    provider: RecoveryProvider,
+    sessionIdValue: string,
+  ): Promise<HistoricalSessionRecovery | null> {
+    const sessionId = validSessionId(sessionIdValue)
+    if (!sessionId || !['codex', 'claude', 'antigravity'].includes(provider)) return null
+    let exists = false
+    if (provider === 'codex') {
+      exists = await this.exactCodexSessionExists(sessionId)
+    } else if (provider === 'claude') {
+      const files = await historyFiles(
+        [this.claudeProjectsRoot],
+        (filePath) => path.basename(filePath) === `${sessionId}.jsonl`,
+      )
+      exists = files.length > 0
+    } else {
+      const appDataRoot = path.dirname(this.antigravityBrainRoot)
+      const candidates = [
+        path.join(this.antigravityBrainRoot, sessionId, '.system_generated', 'logs', 'transcript.jsonl'),
+        path.join(this.antigravityBrainRoot, sessionId, '.system_generated', 'logs', 'transcript_full.jsonl'),
+        path.join(appDataRoot, 'conversations', `${sessionId}.db`),
+        path.join(appDataRoot, 'conversations', `${sessionId}.pb`),
+      ]
+      for (const candidate of candidates) {
+        try {
+          if ((await fs.stat(candidate)).isFile()) {
+            exists = true
+            break
+          }
+        } catch {
+          // Keep checking other provider-owned artifacts.
+        }
+      }
+    }
+    return exists ? { provider, sessionId, matchedBy: 'local-history' } : null
+  }
+
+  private async exactCodexSessionExists(sessionId: string): Promise<boolean> {
+    let database: DatabaseSync | null = null
+    try {
+      database = new DatabaseSync(this.codexStateDatabasePath, { readOnly: true })
+      const row = database.prepare(
+        'SELECT rollout_path AS rolloutPath FROM threads WHERE id = ? LIMIT 1',
+      ).get(sessionId) as { rolloutPath?: unknown } | undefined
+      if (typeof row?.rolloutPath === 'string') {
+        const candidate = path.resolve(row.rolloutPath)
+        if (path.extname(candidate) === '.jsonl'
+          && this.codexSessionRoots.some((root) => isInside(candidate, root))) {
+          try {
+            if ((await fs.stat(candidate)).isFile()) return true
+          } catch {
+            // Fall through to the bounded provider-root scan.
+          }
+        }
+      }
+    } catch {
+      // Older Codex versions may not have a usable thread index.
+    } finally {
+      try {
+        database?.close()
+      } catch {
+        // Codex may replace its state database during an upgrade.
+      }
+    }
+    const files = await historyFiles(
+      this.codexSessionRoots,
+      (filePath) => path.extname(filePath) === '.jsonl'
+        && (path.basename(filePath) === `${sessionId}.jsonl`
+          || path.basename(filePath).endsWith(`-${sessionId}.jsonl`)),
+    )
+    return files.length > 0
   }
 
   private async candidates(provider: RecoveryProvider): Promise<HistoricalSessionCandidate[]> {

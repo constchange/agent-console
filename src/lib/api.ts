@@ -306,6 +306,44 @@ const previewApi: AgentConsoleApi = {
     previewState = structuredClone(state)
     return previewState
   },
+  createAgent: async (input) => {
+    const project = previewState.projects.find((item) => item.id === input.projectId) ?? previewState.projects[0]
+    const id = `agent-preview-${Date.now()}`
+    const kind: AgentConfig['kind'] = input.cli === 'codex' ? 'codex' : input.cli === 'claude' ? 'claude' : 'antigravity'
+    const base = (input.name.toLocaleLowerCase().replace(/[^a-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '') || input.cli).slice(0, 70)
+    const reserved = new Set(previewState.agents.map((agent) => agent.tmuxSession).filter(Boolean))
+    let tmuxSession = input.tmuxSession || base
+    for (let suffix = 2; reserved.has(tmuxSession); suffix += 1) tmuxSession = `${base}-${suffix}`
+    const agent: AgentConfig = {
+      id,
+      projectId: project.id,
+      name: input.name.trim(),
+      emoji: '',
+      color: project.color,
+      kind,
+      terminalTitle: input.name.trim(),
+      terminalApp: 'auto',
+      tmuxSession,
+      command: input.cli === 'antigravity' ? 'agy' : input.cli,
+      cwd: input.cwd || '/home/user',
+      goal: input.goal.trim(),
+      note: input.note.trim(),
+      matchPattern: '',
+      logPath: '',
+      autoStart: input.autoStart,
+      order: previewState.agents.filter((item) => item.projectId === project.id).length,
+      pid: null,
+      statusOverride: null,
+    }
+    previewState = { ...previewState, agents: [...previewState.agents, agent] }
+    return {
+      agent,
+      preparation: { ok: true, action: 'created', message: `${agent.name} started in tmux session ${tmuxSession}.` },
+      mobileAccessGranted: true,
+      state: previewState,
+      stateRevision: previewStateRevision,
+    }
+  },
   stateBarrier: async () => 0,
   refresh: async () => previewSnapshot(),
   focusDiscoveredProcess: async () => ({ ok: true, action: 'focused', message: 'Terminal focused (preview)' }),
@@ -314,6 +352,7 @@ const previewApi: AgentConsoleApi = {
   closeAgentTerminal: async () => ({ ok: true, action: 'closed', message: 'Terminal closed (preview)' }),
   restoreProject: async () => [{ ok: true, action: 'restored', message: 'Workspace restored (preview)' }],
   onSnapshot: () => () => undefined,
+  onStateChanged: () => () => undefined,
   getUpdateState: async () => previewUpdateState,
   checkForUpdates: async () => previewUpdateState,
   downloadUpdate: async () => previewUpdateState,

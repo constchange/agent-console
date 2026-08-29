@@ -2,17 +2,27 @@ import { randomUUID } from 'node:crypto'
 import { CORE_RPC_ERROR, CoreRpcException } from '../../shared/core-protocol'
 import type {
   RemoteAgentDetail,
+  RemoteAgentCreationResult,
+  RemoteAgentRemovalResult,
+  RemoteAgentUpdateResult,
   RemoteAgentHistoryPage,
   RemoteAgentRecoveryResult,
   RemoteApprovalDecisionParams,
   RemoteDashboard,
   RemoteEventsParams,
   RemoteEventsResult,
+  RemoteHistoryRequest,
+  RemoteMessageDocumentChunk,
+  RemoteMessageDocumentSelector,
   RemoteTaskHistoryToggleParams,
   RemoteTaskInterruptParams,
+  RemoteTaskKeyParams,
   RemoteTaskMessageParams,
+  RemoteTerminalKey,
   RemoteTaskView,
   RemoteTerminalFrame,
+  RemoteCreateAgentInput,
+  RemoteUpdateAgentInput,
 } from '../../shared/remote-protocol'
 import {
   REMOTE_MAX_MESSAGE_BYTES,
@@ -67,11 +77,20 @@ class AuthenticatedRateLimiter {
 export interface RemoteCoreActions {
   dashboard(): Promise<RemoteDashboard> | RemoteDashboard
   agent(agentId: string): Promise<RemoteAgentDetail> | RemoteAgentDetail
-  history(agentId: string, before: number | null, limit: number): Promise<RemoteAgentHistoryPage> | RemoteAgentHistoryPage
+  history(agentId: string, request: RemoteHistoryRequest): Promise<RemoteAgentHistoryPage> | RemoteAgentHistoryPage
+  messageDocument(
+    agentId: string,
+    selector: RemoteMessageDocumentSelector,
+    cursor: number,
+  ): Promise<RemoteMessageDocumentChunk> | RemoteMessageDocumentChunk
+  createAgent(input: RemoteCreateAgentInput, effectGuard: () => void): Promise<RemoteAgentCreationResult> | RemoteAgentCreationResult
+  updateAgent(agentId: string, input: RemoteUpdateAgentInput, effectGuard: () => void): Promise<RemoteAgentUpdateResult> | RemoteAgentUpdateResult
+  removeAgent(agentId: string, effectGuard: () => void): Promise<RemoteAgentRemovalResult> | RemoteAgentRemovalResult
   task(taskId: string): Promise<RemoteTaskView> | RemoteTaskView
   events(params: RemoteEventsParams): Promise<RemoteEventsResult> | RemoteEventsResult
   recoverAgent(agentId: string, effectGuard: () => void): Promise<RemoteAgentRecoveryResult> | RemoteAgentRecoveryResult
   message(params: RemoteTaskMessageParams, effectGuard: () => void): Promise<unknown> | unknown
+  key(params: RemoteTaskKeyParams, effectGuard: () => void): Promise<unknown> | unknown
   toggleHistory(params: RemoteTaskHistoryToggleParams, effectGuard: () => void): Promise<unknown> | unknown
   interrupt(params: RemoteTaskInterruptParams, effectGuard: () => void): Promise<unknown> | unknown
   decideApproval(params: RemoteApprovalDecisionParams, effectGuard: () => void): Promise<unknown> | unknown
@@ -99,7 +118,11 @@ interface AuthorizedEventsResult {
   scannedThroughSeq: number
 }
 
-function parseJsonBody(envelope: RemoteDispatchEnvelope, expectedKeys: readonly string[]): Record<string, unknown> {
+function parseJsonBody(
+  envelope: RemoteDispatchEnvelope,
+  expectedKeys: readonly string[],
+  optionalKeys: readonly string[] = [],
+): Record<string, unknown> {
   let parsed: unknown
   try {
     parsed = JSON.parse(Buffer.from(envelope.bodyBase64, 'base64').toString('utf8'))
@@ -107,9 +130,10 @@ function parseJsonBody(envelope: RemoteDispatchEnvelope, expectedKeys: readonly 
     throw new RemoteSecurityError(400, 'INVALID_JSON', 'Request body must be valid JSON.')
   }
   const body = requireRecord(parsed, 'Request body')
-  const actual = Object.keys(body).sort()
-  const expected = [...expectedKeys].sort()
-  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
+  const actual = Object.keys(body)
+  const allowed = new Set([...expectedKeys, ...optionalKeys])
+  if (actual.some((key) => !allowed.has(key))
+    || expectedKeys.some((key) => !Object.prototype.hasOwnProperty.call(body, key))) {
     throw new RemoteSecurityError(400, 'INVALID_BODY', 'Request body contains unknown or missing fields.')
   }
   return body
@@ -130,6 +154,72 @@ function safeMessage(value: unknown): string {
     throw new RemoteSecurityError(413, 'MESSAGE_TOO_LARGE', 'Message exceeds 8 KiB.')
   }
   return value
+}
+
+function safeTerminalKey(value: unknown): RemoteTerminalKey {
+  if (value === 'tab' || value === 'enter' || value === 'escape') return value
+  if (typeof value !== 'string') {
+    throw new RemoteSecurityError(400, 'INVALID_KEY', 'Terminal key is invalid.')
+  }
+  const match = /^ctrl:([a-z@\[\\\]\^_?])$/i.exec(value)
+  if (!match) throw new RemoteSecurityError(400, 'INVALID_KEY', 'Terminal key is invalid.')
+  return `ctrl:${match[1].toLowerCase()}`
+}
+
+function createText(
+  value: unknown,
+  label: string,
+  max: number,
+  options: { empty?: boolean; multiline?: boolean } = {},
+): string {
+  if (typeof value !== 'string') throw new RemoteSecurityError(400, 'INVALID_AGENT', `${label} is invalid.`)
+  const text = value.trim()
+  const controls = options.multiline
+    ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
+    : /[\u0000-\u001f\u007f]/
+  if ((!options.empty && !text) || text.length > max || controls.test(text)) {
+    throw new RemoteSecurityError(400, 'INVALID_AGENT', `${label} is invalid.`)
+  }
+  return text
+}
+
+function createAgentBody(envelope: RemoteDispatchEnvelope): RemoteCreateAgentInput {
+  const body = parseJsonBody(envelope, [
+    'projectId', 'name', 'cli', 'tmuxSession', 'cwd', 'goal', 'note', 'autoStart',
+  ], ['recoverySessionId'])
+  if (!['codex', 'claude', 'gemini', 'antigravity'].includes(String(body.cli))) {
+    throw new RemoteSecurityError(400, 'INVALID_AGENT', 'AI CLI provider is invalid.')
+  }
+  if (typeof body.autoStart !== 'boolean') {
+    throw new RemoteSecurityError(400, 'INVALID_AGENT', 'Workspace restore setting is invalid.')
+  }
+  const tmuxSession = createText(body.tmuxSession, 'tmux session', 80, { empty: true })
+  if (tmuxSession && !/^[a-zA-Z0-9_.-]{1,80}$/.test(tmuxSession)) {
+    throw new RemoteSecurityError(400, 'INVALID_AGENT', 'tmux session name is invalid.')
+  }
+  const recoverySessionId = createText(body.recoverySessionId ?? '', 'Recovery session ID', 64, { empty: true }).toLowerCase()
+  if (recoverySessionId && !/^[a-f0-9-]{16,64}$/.test(recoverySessionId)) {
+    throw new RemoteSecurityError(400, 'INVALID_AGENT', 'Recovery session ID is invalid.')
+  }
+  return {
+    projectId: requireOpaqueId(body.projectId, 'Project ID'),
+    name: createText(body.name, 'Agent name', 100),
+    cli: body.cli as RemoteCreateAgentInput['cli'],
+    tmuxSession,
+    cwd: createText(body.cwd, 'Working directory', 1_000, { empty: true }),
+    goal: createText(body.goal, 'Goal', 4_000, { empty: true, multiline: true }),
+    note: createText(body.note, 'Note', 4_000, { empty: true, multiline: true }),
+    recoverySessionId,
+    autoStart: body.autoStart,
+  }
+}
+
+function updateAgentBody(envelope: RemoteDispatchEnvelope): RemoteUpdateAgentInput {
+  const body = parseJsonBody(envelope, ['name', 'displayName'])
+  return {
+    name: createText(body.name, 'Agent name', 100),
+    displayName: createText(body.displayName, 'Agent display name', 120),
+  }
 }
 
 function queryParams(target: string): URLSearchParams {
@@ -165,25 +255,70 @@ function eventsParams(target: string): RemoteEventsParams {
   return { afterSeq, limit, ...(taskId ? { taskId } : {}), ...(streamId ? { streamId } : {}) }
 }
 
-function historyParams(target: string): { before: number | null; limit: number } {
+function historyParams(target: string): RemoteHistoryRequest {
   const query = queryParams(target)
-  const allowed = new Set(['before', 'limit'])
+  const allowed = new Set(['before', 'cursor', 'direction', 'filter', 'query', 'limit'])
   if ([...query.keys()].some((key) => !allowed.has(key))) {
     throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History query is invalid.')
   }
   const beforeText = query.get('before')
+  const cursorText = query.get('cursor')
+  const directionText = query.get('direction') ?? 'backward'
+  const filterText = query.get('filter') ?? 'all'
+  const searchText = query.get('query')
   const limitText = query.get('limit')
-  if (beforeText != null && !/^\d{1,16}$/.test(beforeText)
+  if (beforeText != null && cursorText != null
+    || beforeText != null && !/^\d{1,16}$/.test(beforeText)
+    || cursorText != null && !/^\d{1,16}$/.test(cursorText)
     || limitText != null && !/^\d{1,2}$/.test(limitText)) {
     throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History cursor is invalid.')
   }
-  const before = beforeText == null ? null : Number(beforeText)
+  if (directionText !== 'backward' && directionText !== 'forward'
+    || filterText !== 'all' && filterText !== 'user') {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History mode is invalid.')
+  }
+  if (beforeText != null && directionText !== 'backward') {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'The legacy history cursor only supports backward paging.')
+  }
+  const normalizedSearch = searchText?.trim() || null
+  if (searchText != null && (
+    normalizedSearch == null
+    || normalizedSearch !== searchText
+    || Array.from(normalizedSearch).length > 120
+    || /[\u0000-\u001f\u007f]/.test(normalizedSearch)
+  )) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History search query is invalid.')
+  }
+  const cursorValue = cursorText ?? beforeText
+  const cursor = cursorValue == null ? null : Number(cursorValue)
   const limit = limitText == null ? 12 : Number(limitText)
-  if (before != null && (!Number.isSafeInteger(before) || before < 0)
+  if (cursor != null && (!Number.isSafeInteger(cursor) || cursor < 0)
     || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
     throw new RemoteSecurityError(400, 'INVALID_QUERY', 'History cursor is invalid.')
   }
-  return { before, limit }
+  return {
+    direction: directionText,
+    filter: filterText,
+    query: normalizedSearch,
+    cursor,
+    limit,
+  }
+}
+
+function messageDocumentCursor(target: string): number {
+  const query = queryParams(target)
+  if ([...query.keys()].some((key) => key !== 'cursor')) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'Message document query is invalid.')
+  }
+  const cursorText = query.get('cursor') ?? '0'
+  if (!/^\d{1,16}$/.test(cursorText)) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'Message document cursor is invalid.')
+  }
+  const cursor = Number(cursorText)
+  if (!Number.isSafeInteger(cursor) || cursor < 0) {
+    throw new RemoteSecurityError(400, 'INVALID_QUERY', 'Message document cursor is invalid.')
+  }
+  return cursor
 }
 
 function writeTimestamps(admittedAt: number): { issuedAt: string; expiresAt: string } {
@@ -217,10 +352,11 @@ function publicFailure(error: unknown): RemoteDispatchResponse {
   return { status: 503, body: { error: { code: 'CORE_UNAVAILABLE', message: 'Local Core is unavailable.' } } }
 }
 
-function isIdempotentWriteRoute(method: string, path: string): boolean {
+export function isIdempotentWriteRoute(method: string, path: string): boolean {
   if (method !== 'POST') return false
-  return /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|history-toggle|interrupt)$/.test(path)
-    || /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/recover$/.test(path)
+  return path === '/v1/agents'
+    || /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|keys|history-toggle|interrupt)$/.test(path)
+    || /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/(?:recover|settings|remove)$/.test(path)
     || /^\/v1\/approvals\/[a-zA-Z0-9_.:-]{1,160}\/decision$/.test(path)
 }
 
@@ -244,7 +380,8 @@ export class CoreRemoteRequestRouter {
     let releaseCapacity: () => void = () => undefined
     try {
       const historyPath = /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/history$/.test(path)
-      if (target.search && path !== '/v1/events' && !historyPath) {
+      const messageDocumentPath = /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/messages\/(?:latest|history-\d{1,16})$/.test(path)
+      if (target.search && path !== '/v1/events' && !historyPath && !messageDocumentPath) {
         throw new RemoteSecurityError(400, 'INVALID_QUERY', 'This Gateway route does not accept query parameters.')
       }
       if (envelope.method === 'POST' && /^\/v1\/pairings\/[0-9a-f-]{36}\/claim$/i.test(path)) {
@@ -267,17 +404,56 @@ export class CoreRemoteRequestRouter {
       if (envelope.method === 'GET' && path === '/v1/dashboard') {
         return { status: 200, body: this.filterDashboard(await this.actions.dashboard(), authorized) }
       }
+      if (envelope.method === 'POST' && path === '/v1/agents') {
+        const input = createAgentBody(envelope)
+        return await this.executeOwnerWrite(authorized, (guard) => this.actions.createAgent(input, guard))
+      }
       const agentMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})$/.exec(path)
       if (envelope.method === 'GET' && agentMatch) {
         this.authorization.requirePermission(authorized, 'view', agentMatch[1])
         return { status: 200, body: this.filterAgentDetail(await this.actions.agent(agentMatch[1]), authorized) }
+      }
+      const updateAgentMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/settings$/.exec(path)
+      if (envelope.method === 'POST' && updateAgentMatch) {
+        const agentId = updateAgentMatch[1]
+        this.authorization.requirePermission(authorized, 'view', agentId)
+        const input = updateAgentBody(envelope)
+        return await this.executeWrite(
+          authorized,
+          'view',
+          agentId,
+          (guard) => this.actions.updateAgent(agentId, input, guard),
+        )
+      }
+      const removeAgentMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/remove$/.exec(path)
+      if (envelope.method === 'POST' && removeAgentMatch) {
+        const agentId = removeAgentMatch[1]
+        this.authorization.requirePermission(authorized, 'view', agentId)
+        parseJsonBody(envelope, [])
+        return await this.executeWrite(
+          authorized,
+          'view',
+          agentId,
+          (guard) => this.actions.removeAgent(agentId, guard),
+        )
       }
       const agentHistoryMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/history$/.exec(path)
       if (envelope.method === 'GET' && agentHistoryMatch) {
         const agentId = agentHistoryMatch[1]
         this.authorization.requirePermission(authorized, 'view', agentId)
         const params = historyParams(envelope.target)
-        return { status: 200, body: await this.actions.history(agentId, params.before, params.limit) }
+        return { status: 200, body: await this.actions.history(agentId, params) }
+      }
+      const messageDocumentMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/messages\/(latest|history-\d{1,16})$/.exec(path)
+      if (envelope.method === 'GET' && messageDocumentMatch) {
+        const agentId = messageDocumentMatch[1]
+        const selector = messageDocumentMatch[2] as RemoteMessageDocumentSelector
+        this.authorization.requirePermission(authorized, 'view', agentId)
+        const cursor = messageDocumentCursor(envelope.target)
+        if (selector === 'latest' && cursor !== 0) {
+          throw new RemoteSecurityError(400, 'INVALID_QUERY', 'Latest message document must start at cursor zero.')
+        }
+        return { status: 200, body: await this.actions.messageDocument(agentId, selector, cursor) }
       }
       const recoverAgentMatch = /^\/v1\/agents\/([a-zA-Z0-9_.:-]{1,160})\/recover$/.exec(path)
       if (envelope.method === 'POST' && recoverAgentMatch) {
@@ -334,6 +510,21 @@ export class CoreRemoteRequestRouter {
           expectedTaskVersion: positiveVersion(body.expectedTaskVersion),
         }
         return await this.executeWrite(authorized, 'message', task.agentId, (guard) => this.actions.toggleHistory(params, guard))
+      }
+      const keyMatch = /^\/v1\/tasks\/([a-zA-Z0-9_.:-]{1,160})\/keys$/.exec(path)
+      if (envelope.method === 'POST' && keyMatch) {
+        const task = await this.actions.task(keyMatch[1])
+        this.authorization.requirePermission(authorized, 'message', task.agentId)
+        const body = parseJsonBody(envelope, ['expectedTaskVersion', 'key'])
+        const params: RemoteTaskKeyParams = {
+          requestId: authorized.verified.envelope.headers.requestId,
+          actor: { userId: authorized.claims.userId, deviceId: authorized.device.id },
+          ...writeTimestamps(this.now()),
+          taskId: task.id,
+          expectedTaskVersion: positiveVersion(body.expectedTaskVersion),
+          key: safeTerminalKey(body.key),
+        }
+        return await this.executeWrite(authorized, 'message', task.agentId, (guard) => this.actions.key(params, guard))
       }
       const interruptMatch = /^\/v1\/tasks\/([a-zA-Z0-9_.:-]{1,160})\/interrupt$/.exec(path)
       if (envelope.method === 'POST' && interruptMatch) {
@@ -506,8 +697,14 @@ export class CoreRemoteRequestRouter {
     }
     const approval = method === 'POST' && /^\/v1\/approvals\//.test(path)
     const write = method === 'POST'
-    const category = approval ? 'approval' : write ? 'write' : 'read'
-    const limit = approval ? 5 : write ? 10 : 60
+    // A full message is deliberately split into bounded chunks. Keep those
+    // reads in their own window so opening a document immediately after a
+    // minute of 1.25-second terminal-frame polling cannot fail halfway
+    // through merely because both safe read paths shared the same quota.
+    const documentRead = method === 'GET'
+      && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/messages\/(?:latest|history-\d{1,16})$/.test(path)
+    const category = approval ? 'approval' : write ? 'write' : documentRead ? 'document' : 'read'
+    const limit = approval ? 5 : write ? 10 : documentRead ? 60 : 60
     if (!this.authenticatedLimiter.take(`${category}:${deviceId}`, limit, this.now())) {
       throw new RemoteSecurityError(429, 'TOO_MANY_REQUESTS', 'Authenticated device request limit was reached.')
     }
@@ -521,7 +718,7 @@ export class CoreRemoteRequestRouter {
 
   private async executeWrite(
     authorized: AuthorizedRemoteRequest,
-    permission: 'message' | 'interrupt' | 'approve',
+    permission: 'view' | 'message' | 'interrupt' | 'approve',
     agentId: string,
     action: (effectGuard: () => void) => Promise<unknown> | unknown,
   ): Promise<RemoteDispatchResponse> {
@@ -536,6 +733,22 @@ export class CoreRemoteRequestRouter {
       } catch (error) {
         // Known public failures are receipts too. A process crash cannot reach
         // this branch, so its pre-effect receipt remains uncertain on restart.
+        return publicFailure(error)
+      }
+    })
+    return result.response
+  }
+
+  private async executeOwnerWrite(
+    authorized: AuthorizedRemoteRequest,
+    action: (effectGuard: () => void) => Promise<unknown> | unknown,
+  ): Promise<RemoteDispatchResponse> {
+    const result = await this.idempotency.execute(authorized, async () => {
+      try {
+        const effectGuard = () => this.authorization.assertStillAuthorized(authorized)
+        effectGuard()
+        return { status: 200, body: await action(effectGuard) }
+      } catch (error) {
         return publicFailure(error)
       }
     })
@@ -580,6 +793,7 @@ export class CoreRemoteRequestRouter {
         capabilities: {
           view: true,
           viewEvents: true,
+          manage: agent.capabilities.manage,
           terminal: agent.capabilities.terminal,
           recover: agent.capabilities.recover && grant.canMessage,
           message: agent.capabilities.message && grant.canMessage,
@@ -609,6 +823,7 @@ export class CoreRemoteRequestRouter {
         capabilities: {
           view: true,
           viewEvents: true,
+          manage: detail.agent.capabilities.manage,
           terminal: detail.agent.capabilities.terminal,
           recover: detail.agent.capabilities.recover && grant.canMessage,
           message: detail.agent.capabilities.message && grant.canMessage,

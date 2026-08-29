@@ -69,15 +69,40 @@ function hasOnlyEventQuery(url: URL): boolean {
 }
 
 function hasOnlyHistoryQuery(url: URL): boolean {
-  const allowed = new Set(['before', 'limit'])
+  // Keep this transport allowlist in lockstep with historyParams() in the
+  // Core router.  The Gateway classifies routes before it forwards a signed
+  // envelope, so omitting a valid Core query key here turns a supported
+  // history request into a misleading 404.
+  const allowed = new Set(['before', 'cursor', 'direction', 'filter', 'query', 'limit'])
   for (const key of new Set(url.searchParams.keys())) {
     if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) return false
   }
   const before = url.searchParams.get('before')
+  const cursor = url.searchParams.get('cursor')
+  const direction = url.searchParams.get('direction')
+  const filter = url.searchParams.get('filter')
+  const query = url.searchParams.get('query')
   const limit = url.searchParams.get('limit')
   if (before != null && !/^\d{1,16}$/.test(before)) return false
+  if (cursor != null && !/^\d{1,16}$/.test(cursor)) return false
+  if (direction != null && direction !== 'backward' && direction !== 'forward') return false
+  if (filter != null && filter !== 'all' && filter !== 'user') return false
+  if (query != null && (
+    !query
+    || query !== query.trim()
+    || Array.from(query).length > 120
+    || /[\u0000-\u001f\u007f]/.test(query)
+  )) return false
   if (limit != null && (!/^\d{1,2}$/.test(limit) || Number(limit) < 1 || Number(limit) > 20)) return false
   return true
+}
+
+function hasOnlyMessageDocumentQuery(url: URL): boolean {
+  for (const key of new Set(url.searchParams.keys())) {
+    if (key !== 'cursor' || url.searchParams.getAll(key).length !== 1) return false
+  }
+  const cursor = url.searchParams.get('cursor')
+  return cursor == null || /^\d{1,16}$/.test(cursor)
 }
 
 class FixedWindowLimiter {
@@ -141,13 +166,17 @@ function routeInfo(method: string, target: string): RouteInfo | null {
   if (method === 'GET' && path === '/v1/events/stream' && hasOnlyEventQuery(url)) return { kind: 'events' }
   if (method === 'GET' && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/history$/.test(path)
     && hasOnlyHistoryQuery(url)) return { kind: 'read' }
+  if (method === 'GET'
+    && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/messages\/(?:latest|history-\d{1,16})$/.test(path)
+    && hasOnlyMessageDocumentQuery(url)) return { kind: 'read' }
   if (method === 'GET' && (path === '/v1/dashboard'
     || /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}$/.test(path)
     || /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}$/.test(path)
     || /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/terminal-frame$/.test(path)) && !url.search) return { kind: 'read' }
   if (method === 'GET' && path === '/v1/events' && hasOnlyEventQuery(url)) return { kind: 'read' }
-  if (method === 'POST' && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/recover$/.test(path) && !url.search) return { kind: 'write' }
-  if (method === 'POST' && /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|history-toggle|interrupt)$/.test(path) && !url.search) return { kind: 'write' }
+  if (method === 'POST' && path === '/v1/agents' && !url.search) return { kind: 'write' }
+  if (method === 'POST' && /^\/v1\/agents\/[a-zA-Z0-9_.:-]{1,160}\/(?:recover|settings|remove)$/.test(path) && !url.search) return { kind: 'write' }
+  if (method === 'POST' && /^\/v1\/tasks\/[a-zA-Z0-9_.:-]{1,160}\/(?:messages|keys|history-toggle|interrupt)$/.test(path) && !url.search) return { kind: 'write' }
   if (method === 'POST' && /^\/v1\/approvals\/[a-zA-Z0-9_.:-]{1,160}\/decision$/.test(path) && !url.search) return { kind: 'approval' }
   return null
 }

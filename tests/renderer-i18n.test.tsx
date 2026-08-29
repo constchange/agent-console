@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { Project, RuntimeAgent } from '../shared/types'
 import { AgentCard } from '../src/components/AgentCard'
-import { AgentEditor, ProjectEditor } from '../src/components/Editors'
+import { AgentCreator, AgentEditor, ProjectEditor } from '../src/components/Editors'
 import { I18nProvider } from '../src/lib/i18n'
 
 const project: Project = {
@@ -124,15 +124,17 @@ describe('renderer localization boundary', () => {
     expect(markup).not.toContain('关闭窗口')
   })
 
-  it('uses the same compact session card for Claude Code and Antigravity CLI', () => {
-    for (const kind of ['claude', 'antigravity'] as const) {
+  it('uses the same compact session card while distinguishing Claude, Antigravity, and Gemini', () => {
+    for (const provider of ['claude', 'antigravity', 'gemini'] as const) {
+      const kind = provider === 'claude' ? 'claude' : 'antigravity'
       const markup = renderToStaticMarkup(
         <I18nProvider language="en">
           <AgentCard
             agent={{
               ...agent,
-              name: kind === 'claude' ? 'Claude One' : 'Antigravity One',
+              name: provider === 'claude' ? 'Claude One' : provider === 'gemini' ? 'Gemini One' : 'Antigravity One',
               kind,
+              command: provider === 'gemini' ? 'gemini' : provider === 'antigravity' ? 'antigravity' : 'claude',
               pid: 654,
               detectedPid: 654,
               status: 'running',
@@ -159,10 +161,18 @@ describe('renderer localization boundary', () => {
       expect(markup).toContain('Finish the implementation')
       expect(markup).toContain('Current status')
       expect(markup).toContain('PID')
-      expect(markup).toContain(kind === 'claude' ? 'Claude session ID' : 'Antigravity conversation ID')
+      expect(markup).toContain(provider === 'claude'
+        ? 'Claude session ID'
+        : provider === 'gemini'
+          ? 'Gemini session ID'
+          : 'Antigravity conversation ID')
       expect(markup).toContain('provider-logo--card')
-      expect(markup).toContain(kind === 'claude' ? 'data-provider="anthropic"' : 'data-provider="google"')
-      expect(markup).toContain(kind === 'claude' ? 'aria-label="Anthropic · Claude"' : 'aria-label="Google · Gemini / Antigravity"')
+      expect(markup).toContain(provider === 'claude' ? 'data-provider="anthropic"' : 'data-provider="google"')
+      expect(markup).toContain(provider === 'claude'
+        ? 'aria-label="Anthropic · Claude"'
+        : provider === 'gemini'
+          ? 'aria-label="Google · Gemini CLI"'
+          : 'aria-label="Google · Antigravity CLI"')
       expect(markup).not.toContain('CPU')
       expect(markup).not.toContain('Close window')
     }
@@ -187,5 +197,30 @@ describe('renderer localization boundary', () => {
     expect(agentMarkup).toContain('Claude Code')
     expect(agentMarkup).toContain('Antigravity CLI')
     expect(projectMarkup).toContain('value="新建项目"')
+  })
+
+  it('offers the safe fixed-provider Agent creation form with restore enabled by default', () => {
+    const markup = renderToStaticMarkup(
+      <I18nProvider language="zh-CN">
+        <AgentCreator
+          projects={[project]}
+          initialProjectId={project.id}
+          homeDirectory="/home/zlj"
+          onCreate={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+
+    expect(markup).toContain('新建 Agent')
+    expect(markup).toContain('OpenAI · Codex CLI')
+    expect(markup).toContain('Anthropic · Claude Code')
+    expect(markup).toContain('Google · Gemini CLI')
+    expect(markup).toContain('Google · Antigravity CLI')
+    expect(markup).toContain('value="project"')
+    expect(markup).toContain('placeholder="/home/zlj"')
+    expect(markup).toContain('包含在工作区恢复中')
+    expect(markup).toContain('type="checkbox" checked=""')
+    expect(markup).toContain('不接受任意 shell 命令')
   })
 })
